@@ -150,7 +150,7 @@ def test_loading_and_using_the_plugin_emits_no_deprecation_warning(providers, fa
     assert [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)] == []
 
 
-def test_missing_cli_error_names_devin_and_its_installer(providers, tmp_path):
+def test_missing_cli_error_names_devin_and_its_installer(providers, fake_devin, tmp_path):
     from hermes_cli.auth import resolve_external_process_provider_credentials
 
     profile = providers.get_provider_profile("devin-acp")
