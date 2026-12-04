@@ -325,8 +325,9 @@ class DevinACPProfile(ProviderProfile):
     def build_api_kwargs_extras(
         self, *, reasoning_config: dict | None = None, model: str | None = None, **context: Any,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
+        base = super().build_api_kwargs_extras(reasoning_config=reasoning_config, model=model, **context)
         if not model or model == PROVIDER_ID:
-            return {}, {}
+            return base
         if _EFFORT_SUFFIX.search(model.partition("-sidekick-")[0]):
             return {}, {}  # Explicit variant UIDs retain their original effort.
         command = resolve_command()
@@ -342,7 +343,7 @@ class DevinACPProfile(ProviderProfile):
                 if candidate is not None and candidate.row["id"] == model:
                     family = candidate
         if family is None:
-            return {}, {}  # Pass CLI aliases through as supplied.
+            return base  # CLI aliases pass through as supplied, with Hermes' own effort handling.
         config = reasoning_config or {}
         effort = "none" if config.get("enabled") is False else config.get("effort")
         if effort and effort != "none" and effort not in family.variants:
@@ -384,6 +385,7 @@ class DevinACPProfile(ProviderProfile):
         command = resolve_command()
         rows = self._fetch_model_rows()
         if not rows:
+            self._catalog = ModelCatalog(command, time.monotonic(), {})
             return None
         families = group_model_variants(rows)
         self._catalog = ModelCatalog(command, time.monotonic(), families)

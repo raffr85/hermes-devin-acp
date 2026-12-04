@@ -293,3 +293,29 @@ def test_client_passes_reasoning_effort_through_to_hermes(plugin_module):
     client._run_prompt("hi", timeout_seconds=1, model="opus")
     assert client.reasoning_efforts == ["high", None]
     assert client.spawned_args == [["devin", "acp", "--model", "opus"]] * 2
+
+
+def test_off_catalog_model_keeps_the_base_hook_result(plugin_module, monkeypatch):
+    base = ({}, {"reasoning_effort": "high"})
+    monkeypatch.setattr(plugin_module.ProviderProfile, "build_api_kwargs_extras", lambda self, **_kw: base)
+    monkeypatch.setattr(plugin_module.shutil, "which", lambda _cmd: None)
+    profile = plugin_module.devin_acp
+    assert profile.build_api_kwargs_extras(reasoning_config={"effort": "high"}, model="opus") == base
+    assert profile.build_api_kwargs_extras(reasoning_config={"effort": "high"}, model="") == base
+
+
+def test_failed_discovery_is_cached_between_turns(plugin_module, monkeypatch):
+    calls = []
+
+    def run(cmd, **_k):
+        calls.append(cmd)
+        return _completed("Error: Not logged in.", 1)
+
+    monkeypatch.setattr(plugin_module.shutil, "which", lambda _cmd: "/usr/bin/devin")
+    monkeypatch.setattr(plugin_module.subprocess, "run", run)
+    profile = plugin_module.devin_acp
+    profile.build_api_kwargs_extras(reasoning_config={"effort": "high"}, model="opus")
+    first = len(calls)
+    profile.build_api_kwargs_extras(reasoning_config={"effort": "high"}, model="opus")
+    assert first > 0
+    assert len(calls) == first

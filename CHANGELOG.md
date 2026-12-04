@@ -3,6 +3,21 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-04
+
+### Fixed
+
+- Read Devin's current JSON catalog, which nests selectable models under each
+  family's `variants` with a `model_uid`, so the picker lists one entry per model
+  instead of one per thinking level, keeps dotted family names such as `swe-2.1`,
+  and no longer warns that the CLI "does not offer" a listed model.
+- Hermes' thinking selector now picks the matching Devin variant (for example
+  `--reasoning high` on `claude-opus` runs `claude-opus-high`). Explicit variant
+  IDs keep their own level, and CLI aliases such as `opus` keep Hermes' own
+  effort handling.
+- A failed `devin models list` is cached for five minutes, so a turn no longer
+  re-runs the listing before each request while the CLI is logged out or offline.
+
 ## [0.3.0] - 2026-12-04
 
 Breaking: requires Hermes Agent >= v0.23.2. The installer refuses older checkouts.
@@ -112,6 +127,7 @@ contract that never shipped in Hermes and fail to load on every published versio
 - Installer, uninstaller, tests, CI, release automation, and OSS community
   documentation.
 
+[0.3.1]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/raffr85/hermes-devin-acp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/raffr85/hermes-devin-acp/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/raffr85/hermes-devin-acp/compare/v0.1.4...v0.1.5
