@@ -239,3 +239,11 @@ def test_create_client_honors_launch_overrides(plugin_module, monkeypatch):
     client = plugin_module.devin_acp.create_client(api_key="devin-acp", base_url="acp://devin")
     client._run_prompt("hi", timeout_seconds=1, model="opus")
     assert client.spawned_args == [["/custom/devin", "acp", "--cloud"]]
+
+
+def test_client_passes_reasoning_effort_through_to_hermes(plugin_module):
+    client = plugin_module.devin_acp.create_client(command="devin", args=["acp"])
+    client._run_prompt("hi", timeout_seconds=1, model="opus", reasoning_effort="high")
+    client._run_prompt("hi", timeout_seconds=1, model="opus")
+    assert client.reasoning_efforts == ["high", None]
+    assert client.spawned_args == [["devin", "acp", "--model", "opus"]] * 2

@@ -214,10 +214,11 @@ def client_class() -> type:
             *,
             timeout_seconds: float,
             model: str | None = None,
+            **kwargs: Any,
         ) -> tuple[str, str]:
             self._request_state.model = str(model or "").strip()
             try:
-                return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model)
+                return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
             finally:
                 self._request_state.model = ""
 

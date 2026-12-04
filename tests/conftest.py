@@ -136,6 +136,7 @@ class StrictACPClient:
         self._acp_command = acp_command or command or self._resolve_command()
         self._acp_args = list(acp_args or args or self._resolve_args())
         self.spawned_args: list[list[str]] = []
+        self.reasoning_efforts: list[str | None] = []
 
     def _resolve_command(self):
         return next((v for name in self.command_env_vars if (v := os.getenv(name, "").strip())), "") or self.default_command
@@ -144,8 +145,9 @@ class StrictACPClient:
         override = os.getenv(self.args_env_var, "").strip() if self.args_env_var else ""
         return shlex.split(override) or list(self.default_args)
 
-    def _run_prompt(self, prompt_text, *, timeout_seconds, model=None):
+    def _run_prompt(self, prompt_text, *, timeout_seconds, model=None, reasoning_effort=None):
         self.spawned_args.append([self._acp_command, *self._acp_args])
+        self.reasoning_efforts.append(reasoning_effort)
         return f"echo:{prompt_text}", ""
 
 

@@ -21,6 +21,10 @@ Breaking: requires Hermes Agent >= v0.23.2. The installer refuses older checkout
 
 ### Changed
 
+- The client passes Hermes' reasoning effort through to `ACPClient`. On a Hermes
+  release that applies it over ACP (the `thought_level` config option, proposed in
+  NousResearch/hermes-agent#77147), `/reasoning` sets Devin's thought level; older
+  releases never send it, so nothing changes there.
 - The installer checks the Hermes contract (`ACPClient` and `login_args`) instead
   of the package version, which Hermes releases since v0.22.0 report as 0.0.0.
 - CI pins the supported Hermes release to v0.23.2.
