@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from tests.conftest import StrictACPClient
-from tests.fake_devin import LOGGED_OUT_TEXT, MODEL_IDS, MODELS
+from tests.fake_devin import LOGGED_OUT_TEXT, MODEL_IDS, MODELS, PICKER_IDS
 
 # --- parsers -----------------------------------------------------------------------------
 
@@ -31,15 +31,56 @@ def test_parse_models_json_accepts_object_list(plugin_module):
     ]
 
 
-def test_parse_models_json_flattens_families_and_ignores_alias_lists(plugin_module):
+def test_parse_models_json_flattens_devin_model_variants(plugin_module):
     rows = plugin_module.parse_models_json(json.dumps(MODELS))
     assert [row["id"] for row in rows] == MODEL_IDS
-    assert rows[-1] == {"id": "swe-1-6-fast", "label": "SWE 1.6 Fast", "note": "aliases: fast"}
+    assert rows[-2] == {
+        "id": "swe-1-6-fast", "label": "SWE 1.6 Fast", "note": "Low latency", "family_slug": "swe-1.6",
+    }
+
+
+def test_parse_models_json_skips_empty_families(plugin_module):
+    payload = {"families": [{"slug": "unavailable", "variants": []}]}
+    assert plugin_module.parse_models_json(json.dumps(payload)) == []
+
+
+def test_group_model_variants_preserves_speed_context_and_sidekick(plugin_module):
+    ids = [
+        "swe-2-1-medium", "swe-2-1", "swe-2-1-max", "swe-2-1-max-lightning",
+        "claude-opus-4-6-1m", "claude-opus-4-6-thinking-1m",
+        "fusion-main-high-sidekick-swe-2-medium", "fusion-main-max-sidekick-swe-2-medium",
+        "fusion-main-high-sidekick-swe-2-high",
+    ]
+    families = plugin_module.group_model_variants(plugin_module.parse_models_json(json.dumps(ids)))
+    assert list(families) == [
+        "swe-2-1", "swe-2-1-lightning", "claude-opus-4-6-1m",
+        "fusion-main-sidekick-swe-2-medium", "fusion-main-sidekick-swe-2-high",
+    ]
+    assert families["swe-2-1"].default_id == "swe-2-1"
+    assert families["swe-2-1"].variants == {"medium": "swe-2-1-medium", "max": "swe-2-1-max"}
+    assert families["claude-opus-4-6-1m"].variants == {
+        "none": "claude-opus-4-6-1m", "high": "claude-opus-4-6-thinking-1m",
+    }
+
+
+def test_text_catalog_keeps_dotted_picker_versions(plugin_module):
+    output = (
+        "SWE-2.1 (swe-2.1)\n"
+        "  swe-2-1-medium  SWE-2.1 Medium\n"
+        "  swe-2-1  SWE-2.1\n"
+        "  swe-2-1-max-lightning  SWE-2.1 Ultrafast Max\n"
+    )
+    families = plugin_module.group_model_variants(plugin_module.parse_models_text(output))
+    assert [family.row["id"] for family in families.values()] == ["swe-2.1", "swe-2.1-lightning"]
+    assert families["swe-2-1"].row["label"] == "SWE-2.1"
+    assert families["swe-2-1"].variants["medium"] == "swe-2-1-medium"
 
 
 def test_parse_models_json_accepts_models_envelope(plugin_module):
-    rows = plugin_module.parse_models_json(json.dumps({"models": [{"id": "opus"}, {"id": "opus"}]}))
-    assert rows == [{"id": "opus", "label": "opus", "note": ""}]
+    payload = {"models": [{"id": "opus", "aliases": ["high"]}, {"id": "opus"}]}
+    assert plugin_module.parse_models_json(json.dumps(payload)) == [
+        {"id": "opus", "label": "opus", "note": "aliases: high"}
+    ]
 
 
 @pytest.mark.parametrize("output", ["", "Not logged in.", "{", json.dumps({"error": "boom"}), json.dumps(42)])
@@ -175,15 +216,20 @@ def test_discover_models_prefers_json_output(plugin_module, monkeypatch):
     monkeypatch.setattr(plugin_module.shutil, "which", lambda _cmd: "/usr/bin/devin")
     monkeypatch.setattr(plugin_module.subprocess, "run", run)
     rows = plugin_module.devin_acp.discover_models()
-    assert [row["id"] for row in rows] == MODEL_IDS
+    assert [row["id"] for row in rows] == PICKER_IDS
+    assert [row["label"] for row in rows[:2]] == ["Claude Opus", "Claude Opus Fast"]
     assert calls == [["/usr/bin/devin", "models", "list", "--format", "json"]]
-    assert plugin_module.devin_acp.fetch_models() == MODEL_IDS
+    assert plugin_module.devin_acp.fetch_models() == PICKER_IDS
 
 
-def test_discover_models_falls_back_to_text_listing(plugin_module, monkeypatch):
-    outputs = iter(["error: unexpected argument '--format'", "Models:\n  opus  Claude Opus\n  swe-1-6-fast  SWE\n"])
+@pytest.mark.parametrize("json_exit_code", [0, 2])
+def test_discover_models_falls_back_to_text_listing(plugin_module, monkeypatch, json_exit_code):
+    outputs = iter([
+        _completed("error: unexpected argument '--format'", json_exit_code),
+        _completed("Models:\n  opus  Claude Opus\n  swe-1-6-fast  SWE\n"),
+    ])
     monkeypatch.setattr(plugin_module.shutil, "which", lambda _cmd: "/usr/bin/devin")
-    monkeypatch.setattr(plugin_module.subprocess, "run", lambda cmd, **_k: _completed(next(outputs)))
+    monkeypatch.setattr(plugin_module.subprocess, "run", lambda cmd, **_k: next(outputs))
     assert plugin_module.devin_acp.discover_models() == [
         {"id": "opus", "label": "Claude Opus", "note": ""},
         {"id": "swe-1-6-fast", "label": "SWE", "note": ""},

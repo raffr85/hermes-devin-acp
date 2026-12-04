@@ -14,6 +14,8 @@ import re
 import shutil
 import subprocess
 import threading
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from providers import register_provider
@@ -26,12 +28,19 @@ COMMAND_ENV_VARS: tuple[str, ...] = ("HERMES_DEVIN_ACP_COMMAND", "DEVIN_CLI_PATH
 ARGS_ENV_VAR = "HERMES_DEVIN_ACP_ARGS"
 LOGIN_ARGS: tuple[str, ...] = ("auth", "login")
 CLI_TIMEOUT_SECONDS = 8.0
+CATALOG_TTL_SECONDS = 300.0
 
 _TEXT_MODEL_LINE = re.compile(r"^ {2}(\S+)(?: {2,}(.*\S))?\s*$")
+_TEXT_FAMILY_HEADER = re.compile(r"^\S.* \(([^\s()]+)\)\s*$")
 _LOGGED_OUT_MARKERS = ("not logged in", "not authenticated", "auth login")
-_ID_KEYS = ("id", "slug", "model_id", "model", "name")
+_ID_KEYS = ("model_uid", "id", "slug", "model_id", "model", "name")
 _LABEL_KEYS = ("display_name", "displayName", "label", "title", "name")
 _NOTE_KEYS = ("note", "description", "aliases")
+_EFFORT_SUFFIX = re.compile(r"-(none|minimal|low|medium|high|xhigh|max|thinking)((?:-(?:fast|priority|lightning|1m))*)$")
+_EFFORT_LABEL = re.compile(
+    r"\s+(?:No Thinking|(?:Minimal|Low|Medium|High|XHigh|Max)(?: Thinking)?|Thinking)\b",
+    re.IGNORECASE,
+)
 
 
 def resolve_command() -> str:
@@ -91,31 +100,37 @@ def _holds_objects(value: Any) -> bool:
     )
 
 
-def _walk_model_entries(node: Any, rows: list[dict[str, str]]) -> None:
+def _walk_model_entries(node: Any, rows: list[dict[str, str]], *, family_slug: str = "") -> None:
     if isinstance(node, list):
         for item in node:
-            _walk_model_entries(item, rows)
+            _walk_model_entries(item, rows, family_slug=family_slug)
         return
     if not isinstance(node, dict):
+        return
+    variants = node.get("variants")
+    if isinstance(variants, list):
+        _walk_model_entries(variants, rows, family_slug=_first_str(node, ("slug", "family_uid")))
         return
     before = len(rows)
     for child in node.values():
         if _holds_objects(child):
-            _walk_model_entries(child, rows)
+            _walk_model_entries(child, rows, family_slug=family_slug)
     if len(rows) > before:
         return  # a family/container: its leaves are the models
     model_id = _first_str(node, _ID_KEYS)
     if model_id:
         label = _first_str(node, _LABEL_KEYS) or model_id
-        rows.append({"id": model_id, "label": label, "note": _first_str(node, _NOTE_KEYS)})
+        row = {"id": model_id, "label": label, "note": _first_str(node, _NOTE_KEYS)}
+        if "." in family_slug:
+            row["family_slug"] = family_slug
+        rows.append(row)
 
 
 def parse_models_json(output: str) -> list[dict[str, str]]:
-    """Flatten ``devin models list --format json`` into ``[{id, label, note}]`` rows.
+    """Read model UIDs, labels, notes, and dotted family slugs from Devin's JSON catalog.
 
-    Accepts a bare list of ids, a list of model objects, a ``{"models": [...]}`` envelope,
-    or families nesting their models, so a CLI release that reshapes the envelope keeps
-    working. String lists inside an object (``aliases``) are attributes, not models.
+    Devin families list selectable models under ``variants``, each with a ``model_uid``.
+    Also accepts bare ids, model objects, and catalogs with nested ``models`` lists.
     """
     try:
         payload = json.loads(output or "")
@@ -132,14 +147,21 @@ def parse_models_json(output: str) -> list[dict[str, str]]:
 def parse_models_text(output: str) -> list[dict[str, str]]:
     """Fallback for CLIs without ``--format json``: two-space indented ``<id>  <label>`` lines."""
     rows: list[dict[str, str]] = []
+    family_slug = ""
     for line in (output or "").splitlines():
+        if header := _TEXT_FAMILY_HEADER.match(line):
+            family_slug = header[1]
+            continue
         match = _TEXT_MODEL_LINE.match(line)
         if not match:
             continue
         model_id = match.group(1)
         if model_id.endswith(":"):
             continue
-        rows.append({"id": model_id, "label": (match.group(2) or model_id).strip(), "note": ""})
+        row = {"id": model_id, "label": (match.group(2) or model_id).strip(), "note": ""}
+        if "." in family_slug:
+            row["family_slug"] = family_slug
+        rows.append(row)
     return _dedupe(rows)
 
 
@@ -151,6 +173,62 @@ def _dedupe(rows: list[dict[str, str]]) -> list[dict[str, str]]:
             seen.add(row["id"])
             unique.append(row)
     return unique
+
+
+@dataclass
+class ModelFamily:
+    row: dict[str, str]
+    default_id: str
+    variants: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ModelCatalog:
+    command: str
+    fetched_at: float
+    families: dict[str, ModelFamily]
+
+
+def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
+    """Fold effort into the reasoning selector while keeping speed, context, and sidekick choices."""
+    families: dict[str, ModelFamily] = {}
+    model_ids = {row["id"] for row in rows}
+    for row in rows:
+        model_id = row["id"]
+        primary, separator, sidekick = model_id.partition("-sidekick-")
+        suffix = _EFFORT_SUFFIX.search(primary)
+        family_id = (
+            primary[:suffix.start()] + suffix[2] + separator + sidekick if suffix else model_id
+        )
+        if family_id not in families:
+            family_row = row
+            if suffix:
+                head, joiner, partner = row["label"].partition(" + ")
+                label = family_id if row["label"] == model_id else _EFFORT_LABEL.sub("", head, count=1) + joiner + partner
+                family_row = {**row, "id": family_id, "label": label}
+            families[family_id] = ModelFamily(row=family_row, default_id=model_id)
+        family = families[family_id]
+        if suffix:
+            level = "high" if suffix[1] == "thinking" else suffix[1]
+            family.variants[level] = model_id
+            if suffix[1] == "thinking" and family_id in model_ids:
+                family.variants.setdefault("none", family_id)
+        else:
+            family.row = row
+            family.default_id = model_id
+            label_suffix = _EFFORT_SUFFIX.search(row["label"].lower().replace(" ", "-"))
+            if label_suffix and label_suffix[1] != "thinking":
+                family.variants.setdefault(label_suffix[1], model_id)
+
+    for family_id, family in families.items():
+        slug = family.row.get("family_slug", "")
+        uid_prefix = slug.replace(".", "-")
+        if slug and (family_id == uid_prefix or family_id.startswith(uid_prefix + "-")):
+            picker_id = slug + family_id[len(uid_prefix):]
+            label = family.row["label"]
+            family.row = {**family.row, "id": picker_id, "label": picker_id if label == family_id else label}
+
+    return families
 
 
 def with_model_flag(args: list[str], model: str) -> list[str]:
@@ -239,8 +317,39 @@ def _status(*, available: bool, logged_in: bool, detail: str, login_command: lis
 class DevinACPProfile(ProviderProfile):
     """Devin CLI as an ``external_process`` provider: catalog and login state come from the CLI."""
 
+    _catalog: ModelCatalog | None = None
+
     def create_client(self, **client_kwargs: Any) -> Any:
         return client_class()(**client_kwargs)
+
+    def build_api_kwargs_extras(
+        self, *, reasoning_config: dict | None = None, model: str | None = None, **context: Any,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if not model or model == PROVIDER_ID:
+            return {}, {}
+        if _EFFORT_SUFFIX.search(model.partition("-sidekick-")[0]):
+            return {}, {}  # Explicit variant UIDs retain their original effort.
+        command = resolve_command()
+        catalog = self._catalog
+        if catalog is None or catalog.command != command or time.monotonic() - catalog.fetched_at >= CATALOG_TTL_SECONDS:
+            self.discover_models()
+            catalog = self._catalog
+        family = None
+        if catalog and catalog.command == command:
+            family = catalog.families.get(model)
+            if family is None and "." in model:
+                candidate = catalog.families.get(model.replace(".", "-"))
+                if candidate is not None and candidate.row["id"] == model:
+                    family = candidate
+        if family is None:
+            return {}, {}  # Pass CLI aliases through as supplied.
+        config = reasoning_config or {}
+        effort = "none" if config.get("enabled") is False else config.get("effort")
+        if effort and effort != "none" and effort not in family.variants:
+            from agent.reasoning_effort import clamp_effort
+
+            effort = clamp_effort(effort, tuple(family.variants))
+        return {}, {"model": family.variants.get(effort, family.default_id)}
 
     def setup_status(self, **kwargs: Any) -> dict[str, Any]:
         """Real login state: ``devin auth status`` exits 0 even when logged out, so read its text."""
@@ -258,17 +367,30 @@ class DevinACPProfile(ProviderProfile):
         detail = "Devin CLI is authenticated." if logged_in else f"Devin CLI is not authenticated. Run: {command} auth login"
         return _status(available=True, logged_in=logged_in, detail=detail, login_command=login_command)
 
-    def discover_models(self, **kwargs: Any) -> list[dict[str, Any]] | None:
+    def _fetch_model_rows(self) -> list[dict[str, str]] | None:
         completed = run_cli(("models", "list", "--format", "json"))
-        if completed is None or completed.returncode != 0:
+        if completed is None:
             return None
-        rows = parse_models_json(completed.stdout)
+        if completed.returncode == 0:
+            rows = parse_models_json(completed.stdout)
+            if rows:
+                return rows
+        plain = run_cli(("models", "list"))
+        if plain is None or plain.returncode != 0:
+            return None
+        return parse_models_text(plain.stdout) or None
+
+    def discover_models(self, **kwargs: Any) -> list[dict[str, Any]] | None:
+        command = resolve_command()
+        rows = self._fetch_model_rows()
         if not rows:
-            text = run_cli(("models", "list"))
-            if text is None or text.returncode != 0:
-                return None
-            rows = parse_models_text(text.stdout)
-        return rows or None
+            return None
+        families = group_model_variants(rows)
+        self._catalog = ModelCatalog(command, time.monotonic(), families)
+        return [
+            {key: family.row[key] for key in ("id", "label", "note")}
+            for family in families.values()
+        ]
 
     def fetch_models(
         self,

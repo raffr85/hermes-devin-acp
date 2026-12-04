@@ -15,22 +15,31 @@ import sys
 MODELS = {
     "families": [
         {
-            "id": "claude-opus",
-            "display_name": "Claude Opus",
+            "family_uid": "claude-opus",
+            "family_label": "Claude Opus",
+            "slug": "claude-opus",
             "aliases": ["opus"],
-            "models": [
-                {"id": "claude-opus-high", "display_name": "Claude Opus High"},
-                {"id": "claude-opus-medium", "display_name": "Claude Opus Medium"},
+            "variants": [
+                {"model_uid": "claude-opus-high", "label": "Claude Opus High"},
+                {"model_uid": "claude-opus-medium", "label": "Claude Opus Medium"},
+                {"model_uid": "claude-opus-high-fast", "label": "Claude Opus High Fast"},
+                {"model_uid": "claude-opus-medium-fast", "label": "Claude Opus Medium Fast"},
             ],
         },
         {
-            "id": "swe",
-            "display_name": "SWE",
-            "models": [{"id": "swe-1-6-fast", "display_name": "SWE 1.6 Fast", "aliases": ["fast"]}],
+            "family_uid": "swe-1.6",
+            "family_label": "SWE",
+            "slug": "swe-1.6",
+            "aliases": ["swe"],
+            "variants": [
+                {"model_uid": "swe-1-6-fast", "label": "SWE 1.6 Fast", "description": "Low latency"},
+                {"model_uid": "swe-1-6-none-fast", "label": "SWE 1.6 No Thinking Fast"},
+            ],
         },
     ]
 }
-MODEL_IDS = [m["id"] for family in MODELS["families"] for m in family["models"]]
+MODEL_IDS = [m["model_uid"] for family in MODELS["families"] for m in family["variants"]]
+PICKER_IDS = ["claude-opus", "claude-opus-fast", "swe-1.6-fast"]
 LOGGED_OUT_TEXT = (
     "Not logged in.\n  Credentials path: /tmp/fake/credentials.toml\n"
     "Run `devin auth login` to authenticate.\n"
@@ -112,9 +121,9 @@ def main(argv: list[str]) -> int:
         else:
             sys.stdout.write("Available models\n\n")
             for family in MODELS["families"]:
-                sys.stdout.write(f"{family['display_name']} ({family['id']})\n")
-                for m in family["models"]:
-                    sys.stdout.write(f"  {m['id']:<36} {m['display_name']}\n")
+                sys.stdout.write(f"{family['family_label']} ({family['slug']})\n")
+                for m in family["variants"]:
+                    sys.stdout.write(f"  {m['model_uid']:<36} {m['label']}\n")
         return 0
     if argv[:1] == ["acp"]:
         return _acp(argv)

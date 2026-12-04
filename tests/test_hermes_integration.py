@@ -22,7 +22,7 @@ from tests.conftest import (
     HERMES_PROFILE_FIELDS,
     PLUGIN_DIR,
 )
-from tests.fake_devin import MODEL_IDS
+from tests.fake_devin import MODEL_IDS, PICKER_IDS
 
 pytestmark = pytest.mark.usefixtures("hermes_root")
 
@@ -89,6 +89,8 @@ def test_external_process_resolvers_see_the_plugin(providers, fake_devin):
 
 
 def test_setup_status_and_catalog_against_cli(providers, fake_devin, monkeypatch):
+    from hermes_cli.models import provider_model_ids
+
     profile = providers.get_provider_profile("devin-acp")
 
     monkeypatch.setenv("FAKE_DEVIN_LOGGED_IN", "0")
@@ -101,12 +103,29 @@ def test_setup_status_and_catalog_against_cli(providers, fake_devin, monkeypatch
     monkeypatch.setenv("FAKE_DEVIN_LOGGED_IN", "1")
     assert profile.setup_status()["logged_in"] is True
     rows = profile.discover_models()
-    assert [row["id"] for row in rows] == MODEL_IDS
-    assert profile.fetch_models() == MODEL_IDS
+    assert [row["id"] for row in rows] == PICKER_IDS
+    assert profile.fetch_models() == PICKER_IDS
+    picker = provider_model_ids("devin-acp")
+    assert set(PICKER_IDS).issubset(picker)
+    assert set(MODEL_IDS).difference(PICKER_IDS).isdisjoint(picker)
 
 
-def test_acp_round_trip_binds_selected_model(providers, fake_devin, tmp_path):
+@pytest.mark.parametrize(
+    ("model", "effort", "expected_model"),
+    [
+        ("claude-opus", "medium", "claude-opus-medium"),
+        ("claude-opus-fast", "high", "claude-opus-high-fast"),
+        ("claude-opus", "ultra", "claude-opus-high"),
+        ("claude-opus-medium", "high", "claude-opus-medium"),
+        ("swe-1-6-fast", "none", "swe-1-6-none-fast"),
+        ("swe-1.6-fast", "none", "swe-1-6-none-fast"),
+        ("swe-1-6-fast", "", "swe-1-6-fast"),
+    ],
+)
+def test_acp_round_trip_binds_selected_model(providers, fake_devin, tmp_path, model, effort, expected_model):
+    from agent.transports.chat_completions import ChatCompletionsTransport
     from hermes_cli.auth import resolve_external_process_provider_credentials
+    from hermes_constants import parse_reasoning_effort
 
     profile = providers.get_provider_profile("devin-acp")
     creds = resolve_external_process_provider_credentials("devin-acp")
@@ -116,16 +135,18 @@ def test_acp_round_trip_binds_selected_model(providers, fake_devin, tmp_path):
     )
     assert client.HERMES_SKIP_TRANSPORT_WRAP is True
 
-    response = client.chat.completions.create(
-        model="claude-opus-medium", messages=[{"role": "user", "content": "ping"}], timeout=60,
+    kwargs = ChatCompletionsTransport().build_kwargs(
+        model, [{"role": "user", "content": "ping"}],
+        provider_profile=profile, reasoning_config=parse_reasoning_effort(effort), timeout=60,
     )
-    assert response.choices[0].message.content == "pong from claude-opus-medium"
+    response = client.chat.completions.create(**kwargs)
+    assert response.choices[0].message.content == f"pong from {expected_model}"
 
     events = [json.loads(line) for line in fake_devin.log.read_text().splitlines()]
     spawn = next(event for event in events if "argv" in event)
-    assert spawn["argv"] == ["acp", "--model", "claude-opus-medium"]
+    assert spawn["argv"] == ["acp", "--model", expected_model]
     prompt = next(event for event in events if "prompt" in event)
-    assert prompt["model"] == "claude-opus-medium"
+    assert prompt["model"] == expected_model
     assert "ping" in prompt["prompt"]
     assert client._acp_args == [*creds["args"]]  # per-request binding leaves the client clean
 

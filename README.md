@@ -50,19 +50,19 @@ output). Re-running it updates the plugin in place.
 
 ## Usage
 
-Select any model reported by your account through `/model`, or choose one
-directly:
+Select a Devin model through `/model` and use Hermes' thinking selector to
+choose its reasoning level. For example:
 
 ```text
-/model gpt-5-6-terra-medium --provider devin-acp
+/model swe-2.1 --provider devin-acp --reasoning high
 ```
 
 The catalog comes from `devin models list --format json` (falling back to the
 plain-text listing, then to a small built-in list), so available models vary by
-account and over time. Hermes starts `devin acp --model <selected-model>`,
-binding the ACP session to the model selected in Hermes rather than passing it
-as a prompt hint. Selecting the bare `devin-acp` entry lets the CLI pick its
-default model.
+account and over time. The plugin groups thinking variants in the picker and
+passes the corresponding Devin model ID to `devin acp --model`. Explicit Devin
+variant IDs still work when entered directly. Selecting the bare `devin-acp`
+entry lets the CLI pick its default model.
 
 ## Configuration
 
