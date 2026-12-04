@@ -117,14 +117,35 @@ the `--model` flag, `devin auth status` parsing for the setup screen, and the
 JSON model catalog. Authentication remains inside the official Devin CLI; this
 plugin does not read, copy, log, or publish Devin credentials.
 
-## Security and billing
+## What the plugin does on your machine
 
-ACP agents can execute tools: `devin acp` runs locally with your user's
-permissions and can read and modify files or run commands in the working
-directory Hermes hands it. Review Hermes and Devin permission settings before
-using the provider in repositories containing sensitive data. Devin usage may
-consume included quota or on-demand credits. See [SECURITY.md](SECURITY.md) for
-private vulnerability reporting.
+Read this before you install.
+
+- **Processes.** The plugin runs the vendor `devin` CLI. It looks for the CLI on
+  `PATH`, or at the path set in `HERMES_DEVIN_ACP_COMMAND` or `DEVIN_CLI_PATH`.
+  Hermes also looks in `~/.local/bin`. Each model turn starts one
+  `devin acp --model <model>` child process over stdio, which exits when the turn
+  ends. The setup screen runs `devin auth status`, and the model picker runs
+  `devin models list`. The plugin starts no other background process.
+- **Network.** The Devin CLI talks to Cognition's servers under your Devin account.
+  Turns consume your Devin plan's included quota or on-demand credits. The plugin
+  itself makes no network calls and sends no telemetry.
+- **Credentials.** The plugin stores no credentials and reads no credential files.
+  The CLI uses its own login (`devin auth login`). Hermes starts the CLI with its
+  own environment minus its always-stripped secrets (bot tokens, GitHub auth,
+  infrastructure keys). Model-provider keys in that environment are passed to the
+  CLI, as Hermes does for every ACP agent.
+- **Files.** When Devin reads or writes a file through ACP, Hermes answers inside
+  the working directory it gave the session and applies its own file-safety rules.
+  Hermes refuses writes that need interactive approval.
+- **Approvals.** Hermes answers every ACP permission request from Devin with
+  "cancelled". The plugin never approves anything for you.
+- **Commands.** Whatever the Devin CLI runs without asking for permission runs
+  locally with your user's permissions. That depends on Devin's own permission
+  settings. Review them before you use the provider in a repository with sensitive
+  data.
+
+See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 
 ## Contributing
 

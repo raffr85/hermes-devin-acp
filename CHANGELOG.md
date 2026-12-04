@@ -19,6 +19,14 @@ Breaking: requires Hermes Agent >= v0.23.2. The installer refuses older checkout
 - Declare `login_args` on the profile, so Hermes' sign-in hints name
   `devin auth login` instead of `hermes model`.
 
+### Added
+
+- `plugin.yaml` declares `requires_hermes: ">=0.23.2"`, so Hermes skips the
+  plugin on older releases instead of failing on first use.
+- The README lists what the plugin runs, which servers the CLI talks to, how
+  credentials, files and approvals are handled, and what stays up to Devin's own
+  permission settings.
+
 ### Changed
 
 - The client passes Hermes' reasoning effort through to `ACPClient`. On a Hermes
