@@ -3,6 +3,40 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-04
+
+Breaking: requires Hermes Agent >= v0.23.2. The installer refuses older checkouts.
+
+### Fixed
+
+- Build the client on Hermes' public `agent.acp_client.ACPClient` instead of the
+  deprecated `agent.copilot_acp_client.CopilotACPClient` alias, which emitted a
+  `DeprecationWarning` on every load and is scheduled for removal.
+- Errors now name the provider and its remedies: they read `Devin ACP ... failed`
+  instead of `Copilot ACP ... failed`, a missing CLI points to the Devin installer
+  instead of GitHub Copilot CLI, and an expired login appends
+  ``Run `devin auth login`, then retry.``
+- Declare `login_args` on the profile, so Hermes' sign-in hints name
+  `devin auth login` instead of `hermes model`.
+
+### Added
+
+- `plugin.yaml` declares `requires_hermes: ">=0.23.2"`, so Hermes skips the
+  plugin on older releases instead of failing on first use.
+- The README lists what the plugin runs, which servers the CLI talks to, how
+  credentials, files and approvals are handled, and what stays up to Devin's own
+  permission settings.
+
+### Changed
+
+- The client passes Hermes' reasoning effort through to `ACPClient`. On a Hermes
+  release that applies it over ACP (the `thought_level` config option, proposed in
+  NousResearch/hermes-agent#77147), `/reasoning` sets Devin's thought level; older
+  releases never send it, so nothing changes there.
+- The installer checks the Hermes contract (`ACPClient` and `login_args`) instead
+  of the package version, which Hermes releases since v0.22.0 report as 0.0.0.
+- CI pins the supported Hermes release to v0.23.2.
+
 ## [0.2.0] - 2026-09-27
 
 Requires Hermes Agent >= v2026.9.24. Earlier plugin releases targeted a provider
@@ -78,6 +112,7 @@ contract that never shipped in Hermes and fail to load on every published versio
 - Installer, uninstaller, tests, CI, release automation, and OSS community
   documentation.
 
+[0.3.0]: https://github.com/raffr85/hermes-devin-acp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/raffr85/hermes-devin-acp/compare/v0.1.5...v0.2.0
 [0.1.5]: https://github.com/raffr85/hermes-devin-acp/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/raffr85/hermes-devin-acp/compare/v0.1.3...v0.1.4

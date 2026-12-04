@@ -10,12 +10,18 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import json
+import shlex
 import shutil
 import sys
+import warnings
 
 import pytest
 
-from tests.conftest import HERMES_PROFILE_FIELDS, PLUGIN_DIR
+from tests.conftest import (
+    HERMES_ACP_CLIENT_ATTRIBUTES,
+    HERMES_PROFILE_FIELDS,
+    PLUGIN_DIR,
+)
 from tests.fake_devin import MODEL_IDS
 
 pytestmark = pytest.mark.usefixtures("hermes_root")
@@ -37,13 +43,17 @@ def providers(hermes_home):
     return importlib.import_module("providers")
 
 
-def test_strict_stub_matches_real_provider_profile_fields():
+def test_strict_stubs_match_real_hermes_classes():
+    from agent.acp_client import ACPClient
     from providers.base import ProviderProfile
 
     real_fields = {field.name for field in dataclasses.fields(ProviderProfile)}
     assert set(HERMES_PROFILE_FIELDS) <= real_fields
     for hook in ("create_client", "setup_status", "discover_models", "fetch_models"):
         assert callable(getattr(ProviderProfile, hook))
+    for name in HERMES_ACP_CLIENT_ATTRIBUTES:
+        assert hasattr(ACPClient, name), name
+    assert callable(ACPClient._run_prompt)
 
 
 def test_plugin_is_discovered_and_registered(providers):
@@ -54,6 +64,12 @@ def test_plugin_is_discovered_and_registered(providers):
     assert "devin-acp" in {p.name for p in providers.list_providers()}
     assert profile.process_command == "devin"
     assert profile.process_args == ("acp",)
+
+
+def test_sign_in_hint_is_the_devin_login(providers, fake_devin):
+    from agent.turn_failure_copy import oauth_relogin_command
+
+    assert oauth_relogin_command("devin-acp") == shlex.join([str(fake_devin.path), "auth", "login"])
 
 
 def test_external_process_resolvers_see_the_plugin(providers, fake_devin):
@@ -112,3 +128,51 @@ def test_acp_round_trip_binds_selected_model(providers, fake_devin, tmp_path):
     assert prompt["model"] == "claude-opus-medium"
     assert "ping" in prompt["prompt"]
     assert client._acp_args == [*creds["args"]]  # per-request binding leaves the client clean
+
+
+def _client(profile, creds, tmp_path, **overrides):
+    kwargs = {"api_key": creds["api_key"], "base_url": creds["base_url"], "command": creds["command"],
+              "args": creds["args"], "acp_cwd": str(tmp_path)}
+    return profile.create_client(**{**kwargs, **overrides})
+
+
+def test_loading_and_using_the_plugin_emits_no_deprecation_warning(providers, fake_devin, tmp_path, monkeypatch):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    alias = sys.modules.get("agent.copilot_acp_client")
+    if alias is not None:
+        monkeypatch.setattr(alias, "_warned", False)  # it warns once per process
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        profile = providers.get_provider_profile("devin-acp")
+        client = _client(profile, resolve_external_process_provider_credentials("devin-acp"), tmp_path)
+        client.chat.completions.create(model="swe-1-6-fast", messages=[{"role": "user", "content": "ping"}], timeout=60)
+    assert [str(w.message) for w in caught if issubclass(w.category, DeprecationWarning)] == []
+
+
+def test_missing_cli_error_names_devin_and_its_installer(providers, fake_devin, tmp_path):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    profile = providers.get_provider_profile("devin-acp")
+    creds = resolve_external_process_provider_credentials("devin-acp")
+    missing = tmp_path / "no-such-dir" / "devin"
+    client = _client(profile, creds, tmp_path, command=str(missing), args=["acp"])
+    with pytest.raises(RuntimeError) as error:
+        client.chat.completions.create(model="opus", messages=[{"role": "user", "content": "ping"}], timeout=10)
+    assert str(error.value) == (
+        f"Could not start Devin ACP command '{missing}'. Install it from https://cli.devin.ai/install.sh "
+        "or set HERMES_DEVIN_ACP_COMMAND/DEVIN_CLI_PATH."
+    )
+
+
+def test_logged_out_cli_error_names_devin_login(providers, fake_devin, tmp_path, monkeypatch):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    monkeypatch.setenv("FAKE_DEVIN_LOGGED_IN", "0")
+    profile = providers.get_provider_profile("devin-acp")
+    client = _client(profile, resolve_external_process_provider_credentials("devin-acp"), tmp_path)
+    with pytest.raises(RuntimeError) as error:
+        client.chat.completions.create(model="opus", messages=[{"role": "user", "content": "ping"}], timeout=60)
+    assert str(error.value) == (
+        "Devin ACP session/prompt failed: Please log in to use Devin. Run `devin auth login`, then retry."
+    )

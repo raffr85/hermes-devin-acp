@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repository="raffr85/hermes-devin-acp"
-version="${HERMES_DEVIN_ACP_VERSION:-v0.2.0}"
+version="${HERMES_DEVIN_ACP_VERSION:-v0.3.0}"
 hermes_root="${HERMES_HOME:-$HOME/.hermes}"
 hermes_agent="${HERMES_AGENT_ROOT:-$hermes_root/hermes-agent}"
 plugin_parent="$hermes_root/plugins/model-providers"
@@ -32,33 +32,17 @@ warn() {
   printf 'hermes-devin-acp: warning: %s\n' "$1" >&2
 }
 
-# Hermes release v2026.9.24 (package 0.21.5) is the first that resolves plugin external_process
-# providers from $HERMES_HOME/plugins; dev checkouts report 0.0.0 and are assumed current.
-min_hermes_release="v2026.9.24"
-min_hermes_package="0.21.5"
-
-version_lt() {
-  local IFS=. i
-  local -a a b
-  read -r -a a <<<"$1"
-  read -r -a b <<<"$2"
-  for i in 0 1 2; do
-    if ((10#${a[i]:-0} < 10#${b[i]:-0})); then return 0; fi
-    if ((10#${a[i]:-0} > 10#${b[i]:-0})); then return 1; fi
-  done
-  return 1
-}
+# Hermes v0.23.2 is the first release with both the public ACP client the plugin subclasses
+# (agent/acp_client.py, auth_required_hint included) and ProviderProfile.login_args. Releases
+# since v0.22.0 report package version 0.0.0, so the check reads the contract itself.
+min_hermes_release="v0.23.2"
 
 if [[ -d "$hermes_agent" ]]; then
   profile_contract="$hermes_agent/providers/base.py"
-  acp_client="$hermes_agent/agent/copilot_acp_client.py"
-  if [[ ! -f "$profile_contract" ]] || ! grep -q "process_command:" "$profile_contract" \
-    || ! grep -q "def create_client" "$profile_contract" || [[ ! -f "$acp_client" ]]; then
-    fail "Hermes Agent at $hermes_agent predates the external_process provider contract ($min_hermes_release). Run: hermes update"
-  fi
-  hermes_package="$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' "$hermes_agent/pyproject.toml" 2>/dev/null | head -n 1)"
-  if [[ -n "$hermes_package" && "$hermes_package" != "0.0.0" ]] && version_lt "$hermes_package" "$min_hermes_package"; then
-    fail "Hermes Agent $hermes_package at $hermes_agent is older than $min_hermes_release ($min_hermes_package). Run: hermes update"
+  acp_client="$hermes_agent/agent/acp_client.py"
+  if ! grep -qs "login_args:" "$profile_contract" || ! grep -qs "^class ACPClient" "$acp_client" \
+    || ! grep -qs "auth_required_hint:" "$acp_client"; then
+    fail "Hermes Agent at $hermes_agent is older than $min_hermes_release, which this plugin requires. Run: hermes update"
   fi
 else
   warn "Hermes Agent checkout not found at $hermes_agent; skipping contract check (requires Hermes >= $min_hermes_release)."
