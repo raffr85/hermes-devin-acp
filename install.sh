@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repository="raffr85/hermes-devin-acp"
-version="${HERMES_DEVIN_ACP_VERSION:-v0.3.0}"
+version="${HERMES_DEVIN_ACP_VERSION:-v0.3.1}"
 hermes_root="${HERMES_HOME:-$HOME/.hermes}"
 hermes_agent="${HERMES_AGENT_ROOT:-$hermes_root/hermes-agent}"
 plugin_parent="$hermes_root/plugins/model-providers"

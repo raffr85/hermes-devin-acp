@@ -95,6 +95,9 @@ class StrictProviderProfile:
     def create_client(self, **client_kwargs):
         return None
 
+    def build_api_kwargs_extras(self, *, reasoning_config=None, **context):
+        return {}, {}
+
     def setup_status(self, **kwargs):
         return None
 
