@@ -2,18 +2,20 @@
 
 Two ways to load the plugin:
 
-* ``plugin_module`` — against a strict stand-in for Hermes' ``ProviderProfile`` that only
-  accepts the upstream field names in ``HERMES_PROFILE_FIELDS``. Unknown keywords raise
-  ``TypeError`` exactly like the real dataclass, so a contract drift fails here too.
+* ``plugin_module`` — against strict stand-ins for Hermes' ``ProviderProfile`` and
+  ``agent.acp_client.ACPClient``. The profile only accepts the upstream field names in
+  ``HERMES_PROFILE_FIELDS`` and raises ``TypeError`` on unknown keywords exactly like the
+  real dataclass; a client subclass may only set the attributes in ``HERMES_ACP_CLIENT_ATTRIBUTES``.
 * ``hermes_root`` — a real Hermes Agent checkout (``HERMES_AGENT_ROOT`` or the default
-  install path). Tests using it verify ``HERMES_PROFILE_FIELDS`` against the real
-  dataclass and load the plugin through Hermes' own discovery.
+  install path). Tests using it verify both name lists against the real classes and load
+  the plugin through Hermes' own discovery.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import os
+import shlex
 import sys
 import types
 from pathlib import Path
@@ -41,6 +43,7 @@ HERMES_PROFILE_FIELDS = (
     "process_command_env_vars",
     "process_args_env_var",
     "fallback_models",
+    "login_args",
 )
 
 _PROFILE_DEFAULTS = {
@@ -58,7 +61,22 @@ _PROFILE_DEFAULTS = {
     "process_command_env_vars": (),
     "process_args_env_var": "",
     "fallback_models": (),
+    "login_args": (),
 }
+
+# ACPClient class attributes a provider subclass may set (agent/acp_client.py upstream).
+HERMES_ACP_CLIENT_ATTRIBUTES = (
+    "default_command",
+    "default_args",
+    "command_env_vars",
+    "args_env_var",
+    "marker_base_url",
+    "placeholder_model",
+    "label",
+    "missing_command_hint",
+    "auth_required_hint",
+    "unsupported_transport_hint",
+)
 
 
 class StrictProviderProfile:
@@ -87,6 +105,50 @@ class StrictProviderProfile:
         return None
 
 
+class StrictACPClient:
+    """Constructor and class-attribute surface of ``agent.acp_client.ACPClient``.
+
+    ``_run_prompt`` records the argv each request would spawn instead of starting a process.
+    """
+
+    HERMES_SKIP_TRANSPORT_WRAP = True
+    HERMES_SKIP_ASYNC_WRAP = True
+    default_command = ""
+    default_args: tuple[str, ...] = ()
+    command_env_vars: tuple[str, ...] = ()
+    args_env_var = ""
+    marker_base_url = "acp://agent"
+    placeholder_model = "acp"
+    label = "ACP"
+    missing_command_hint = ""
+    auth_required_hint = None
+    unsupported_transport_hint = ""
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        unknown = {name for name in vars(cls) if not name.startswith("_")} - set(HERMES_ACP_CLIENT_ATTRIBUTES)
+        if unknown:
+            raise TypeError(f"ACPClient has no class attribute {min(unknown)!r}")
+
+    def __init__(self, *, api_key=None, base_url=None, default_headers=None, acp_command=None, acp_args=None,
+                 acp_cwd=None, command=None, args=None, **_):
+        self.api_key, self.base_url = api_key or self.placeholder_model, base_url or self.marker_base_url
+        self._acp_command = acp_command or command or self._resolve_command()
+        self._acp_args = list(acp_args or args or self._resolve_args())
+        self.spawned_args: list[list[str]] = []
+
+    def _resolve_command(self):
+        return next((v for name in self.command_env_vars if (v := os.getenv(name, "").strip())), "") or self.default_command
+
+    def _resolve_args(self):
+        override = os.getenv(self.args_env_var, "").strip() if self.args_env_var else ""
+        return shlex.split(override) or list(self.default_args)
+
+    def _run_prompt(self, prompt_text, *, timeout_seconds, model=None):
+        self.spawned_args.append([self._acp_command, *self._acp_args])
+        return f"echo:{prompt_text}", ""
+
+
 def load_plugin(module_name: str = "devin_acp_under_test"):
     spec = importlib.util.spec_from_file_location(
         module_name, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)]
@@ -104,8 +166,13 @@ def plugin_module(monkeypatch):
     providers.register_provider = registered.append
     providers_base = types.ModuleType("providers.base")
     providers_base.ProviderProfile = StrictProviderProfile
+    agent = types.ModuleType("agent")
+    acp_client = types.ModuleType("agent.acp_client")
+    acp_client.ACPClient = StrictACPClient
     monkeypatch.setitem(sys.modules, "providers", providers)
     monkeypatch.setitem(sys.modules, "providers.base", providers_base)
+    monkeypatch.setitem(sys.modules, "agent", agent)
+    monkeypatch.setitem(sys.modules, "agent.acp_client", acp_client)
     for var in ("HERMES_DEVIN_ACP_COMMAND", "DEVIN_CLI_PATH", "HERMES_DEVIN_ACP_ARGS"):
         monkeypatch.delenv(var, raising=False)
     module = load_plugin()

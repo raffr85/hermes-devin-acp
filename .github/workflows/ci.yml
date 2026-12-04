@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        hermes-ref: [v2026.9.24, main]
+        hermes-ref: [v0.23.2, main]
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.hermes-ref == 'main' }}
     steps:

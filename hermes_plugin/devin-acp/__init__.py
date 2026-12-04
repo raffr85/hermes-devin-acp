@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import threading
@@ -42,11 +41,6 @@ def resolve_command() -> str:
         if value:
             return value
     return DEFAULT_COMMAND
-
-
-def resolve_args() -> list[str]:
-    raw = os.getenv(ARGS_ENV_VAR, "").strip()
-    return shlex.split(raw) if raw else list(DEFAULT_ARGS)
 
 
 def run_cli(
@@ -175,40 +169,36 @@ _client_class: type | None = None
 
 
 def client_class() -> type:
-    """Lazily build the ACP client on top of Hermes' bundled stdio ACP shim."""
+    """Lazily build the client on Hermes' public ACP client (``agent.acp_client.ACPClient``)."""
     global _client_class
     if _client_class is not None:
         return _client_class
 
-    from agent.copilot_acp_client import CopilotACPClient
+    from agent.acp_client import ACPClient
 
-    class DevinACPClient(CopilotACPClient):
-        """``CopilotACPClient`` pointed at ``devin acp`` with per-request model binding.
+    class DevinACPClient(ACPClient):
+        """``ACPClient`` pointed at ``devin acp`` with per-request model binding.
 
-        The upstream shim selects the model after ``session/new`` when the agent
+        The upstream client selects the model after ``session/new`` when the agent
         advertises it as a config option. Devin additionally honors ``--model`` at
         spawn, which also covers fuzzy names (``opus``) that are not option values,
         so the requested model is appended to the spawn arguments per call. Clients
         are shared across threads, hence the thread-local request state.
         """
 
-        def __init__(
-            self,
-            *,
-            acp_command: str | None = None,
-            acp_args: list[str] | None = None,
-            command: str | None = None,
-            args: list[str] | None = None,
-            **kwargs: Any,
-        ):
+        default_command = DEFAULT_COMMAND
+        default_args = DEFAULT_ARGS
+        command_env_vars = COMMAND_ENV_VARS
+        args_env_var = ARGS_ENV_VAR
+        marker_base_url = devin_acp.base_url
+        placeholder_model = PROVIDER_ID
+        label = "Devin ACP"
+        missing_command_hint = f"Install it from https://cli.devin.ai/install.sh or set {'/'.join(COMMAND_ENV_VARS)}."
+        auth_required_hint = f"Run `{DEFAULT_COMMAND} {' '.join(LOGIN_ARGS)}`, then retry."
+
+        def __init__(self, **kwargs: Any):
             self._request_state = _RequestState()
-            super().__init__(
-                acp_command=acp_command or command or resolve_command(),
-                acp_args=list(acp_args or args or resolve_args()),
-                **kwargs,
-            )
-            self.api_key = kwargs.get("api_key") or PROVIDER_ID
-            self.base_url = kwargs.get("base_url") or devin_acp.base_url
+            super().__init__(**kwargs)
 
         @property
         def _acp_args(self) -> list[str]:
@@ -305,6 +295,7 @@ devin_acp = DevinACPProfile(
     process_args=DEFAULT_ARGS,
     process_command_env_vars=COMMAND_ENV_VARS,
     process_args_env_var=ARGS_ENV_VAR,
+    login_args=LOGIN_ARGS,
     fallback_models=("sonnet", "opus", "gpt", "gemini", "swe"),
 )
 

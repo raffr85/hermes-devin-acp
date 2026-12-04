@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
-import types
-from typing import ClassVar
 
 import pytest
 
+from tests.conftest import StrictACPClient
 from tests.fake_devin import LOGGED_OUT_TEXT, MODEL_IDS, MODELS
 
 # --- parsers -----------------------------------------------------------------------------
@@ -95,15 +93,12 @@ def test_with_model_flag(plugin_module, args, model, expected):
 # --- command resolution -------------------------------------------------------------------
 
 
-def test_resolve_command_and_args_honor_env(plugin_module, monkeypatch):
+def test_resolve_command_honors_env(plugin_module, monkeypatch):
     assert plugin_module.resolve_command() == "devin"
-    assert plugin_module.resolve_args() == ["acp"]
     monkeypatch.setenv("DEVIN_CLI_PATH", "/opt/devin/bin/devin")
     assert plugin_module.resolve_command() == "/opt/devin/bin/devin"
     monkeypatch.setenv("HERMES_DEVIN_ACP_COMMAND", "/custom/devin")
     assert plugin_module.resolve_command() == "/custom/devin"
-    monkeypatch.setenv("HERMES_DEVIN_ACP_ARGS", "acp --agent-type 'my agent'")
-    assert plugin_module.resolve_args() == ["acp", "--agent-type", "my agent"]
 
 
 # --- profile -----------------------------------------------------------------------------
@@ -123,6 +118,7 @@ def test_profile_matches_upstream_external_process_contract(plugin_module):
     assert profile.process_args == ("acp",)
     assert profile.process_command_env_vars == ("HERMES_DEVIN_ACP_COMMAND", "DEVIN_CLI_PATH")
     assert profile.process_args_env_var == "HERMES_DEVIN_ACP_ARGS"
+    assert profile.login_args == ("auth", "login")
     assert profile.fallback_models and all(isinstance(m, str) for m in profile.fallback_models)
 
 
@@ -208,60 +204,38 @@ def test_discover_models_returns_none_when_cli_missing(plugin_module, monkeypatc
     assert plugin_module.devin_acp.fetch_models() is None
 
 
-class _FakeCopilotACPClient:
-    """Constructor/attribute surface of ``agent.copilot_acp_client.CopilotACPClient``."""
-
-    HERMES_SKIP_TRANSPORT_WRAP = True
-    HERMES_SKIP_ASYNC_WRAP = True
-    seen_args: ClassVar[list[list[str]]] = []
-
-    def __init__(self, *, api_key=None, base_url=None, acp_command=None, acp_args=None, **_):
-        self.api_key = api_key or "copilot-acp"
-        self.base_url = base_url or "acp://copilot"
-        self._acp_command = acp_command
-        self._acp_args = list(acp_args or [])
-
-    def _run_prompt(self, prompt_text, *, timeout_seconds, model=None):
-        type(self).seen_args.append(list(self._acp_args))
-        return f"echo:{prompt_text}", ""
-
-
-@pytest.fixture
-def fake_hermes_acp(monkeypatch):
-    agent = types.ModuleType("agent")
-    shim = types.ModuleType("agent.copilot_acp_client")
-    shim.CopilotACPClient = _FakeCopilotACPClient
-    monkeypatch.setitem(sys.modules, "agent", agent)
-    monkeypatch.setitem(sys.modules, "agent.copilot_acp_client", shim)
-    _FakeCopilotACPClient.seen_args = []
-    return _FakeCopilotACPClient
-
-
-def test_create_client_wraps_hermes_acp_shim_and_binds_model_per_request(plugin_module, fake_hermes_acp):
+def test_create_client_builds_on_hermes_acp_client_and_binds_model_per_request(plugin_module):
     client = plugin_module.devin_acp.create_client(
         api_key="devin-acp", base_url="acp://devin", command="/opt/devin", args=["acp", "--agent-type", "x"]
     )
-    assert isinstance(client, fake_hermes_acp)
-    assert client._acp_command == "/opt/devin"
-    assert client._acp_args == ["acp", "--agent-type", "x"]
+    assert isinstance(client, StrictACPClient)
     assert client.HERMES_SKIP_TRANSPORT_WRAP is True
 
     assert client._run_prompt("hi", timeout_seconds=1, model="opus") == ("echo:hi", "")
     client._run_prompt("hi", timeout_seconds=1, model=None)
     client._run_prompt("hi", timeout_seconds=1, model="devin-acp")
-    assert fake_hermes_acp.seen_args == [
-        ["acp", "--agent-type", "x", "--model", "opus"],
-        ["acp", "--agent-type", "x"],
-        ["acp", "--agent-type", "x"],
+    assert client.spawned_args == [
+        ["/opt/devin", "acp", "--agent-type", "x", "--model", "opus"],
+        ["/opt/devin", "acp", "--agent-type", "x"],
+        ["/opt/devin", "acp", "--agent-type", "x"],
     ]
     assert client._acp_args == ["acp", "--agent-type", "x"]
 
 
-def test_create_client_defaults_to_resolved_command(plugin_module, fake_hermes_acp, monkeypatch):
+def test_create_client_defaults_to_devin_launch_and_placeholders(plugin_module):
+    client = plugin_module.devin_acp.create_client()
+    assert (client.api_key, client.base_url) == ("devin-acp", "acp://devin")
+    client._run_prompt("hi", timeout_seconds=1, model="opus")
+    assert client.spawned_args == [["devin", "acp", "--model", "opus"]]
+
+
+def test_create_client_honors_launch_overrides(plugin_module, monkeypatch):
     monkeypatch.setenv("HERMES_DEVIN_ACP_COMMAND", "/custom/devin")
+    monkeypatch.setenv("HERMES_DEVIN_ACP_ARGS", "acp --agent-type 'my agent'")
+    client = plugin_module.devin_acp.create_client(api_key="devin-acp", base_url="acp://devin")
+    client._run_prompt("hi", timeout_seconds=1, model="opus")
+    assert client.spawned_args == [["/custom/devin", "acp", "--agent-type", "my agent", "--model", "opus"]]
     monkeypatch.setenv("HERMES_DEVIN_ACP_ARGS", "acp --cloud")
     client = plugin_module.devin_acp.create_client(api_key="devin-acp", base_url="acp://devin")
-    assert client._acp_command == "/custom/devin"
-    assert client._acp_args == ["acp", "--cloud"]
     client._run_prompt("hi", timeout_seconds=1, model="opus")
-    assert fake_hermes_acp.seen_args == [["acp", "--cloud"]]
+    assert client.spawned_args == [["/custom/devin", "acp", "--cloud"]]
