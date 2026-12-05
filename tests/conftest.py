@@ -174,6 +174,7 @@ def plugin_module(monkeypatch):
     agent = types.ModuleType("agent")
     acp_client = types.ModuleType("agent.acp_client")
     acp_client.ACPClient = StrictACPClient
+    acp_client._build_subprocess_env = lambda: dict(os.environ)
     monkeypatch.setitem(sys.modules, "providers", providers)
     monkeypatch.setitem(sys.modules, "providers.base", providers_base)
     monkeypatch.setitem(sys.modules, "agent", agent)

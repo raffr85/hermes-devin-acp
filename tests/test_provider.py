@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 
 import pytest
 
@@ -319,3 +320,15 @@ def test_failed_discovery_is_cached_between_turns(plugin_module, monkeypatch):
     profile.build_api_kwargs_extras(reasoning_config={"effort": "high"}, model="opus")
     assert first > 0
     assert len(calls) == first
+
+
+def test_cli_calls_use_hermes_sanitized_environment(plugin_module, monkeypatch):
+    sanitized = {"PATH": "/usr/bin"}
+    seen = []
+    monkeypatch.setattr(sys.modules["agent.acp_client"], "_build_subprocess_env", lambda: sanitized)
+    monkeypatch.setattr(plugin_module.shutil, "which", lambda _cmd: "/usr/bin/devin")
+    monkeypatch.setattr(plugin_module.subprocess, "run", lambda cmd, **k: seen.append(k["env"]) or _completed("Logged in as t\n"))
+    plugin_module.devin_acp.setup_status()
+    plugin_module.devin_acp.discover_models()
+    assert seen and all(env is sanitized for env in seen)
+

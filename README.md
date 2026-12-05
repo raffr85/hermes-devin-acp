@@ -18,7 +18,7 @@ official Devin CLI, authenticate, and install this provider:
 ```bash
 curl -fsSL https://cli.devin.ai/install.sh | bash
 devin auth login
-curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.1/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.2/install.sh | bash
 ```
 
 Restart Hermes, run `/model`, and select **Devin Subscription**.
@@ -78,14 +78,14 @@ export HERMES_DEVIN_ACP_ARGS='acp --cloud'                 # shell-split; defaul
 or `--cloud`. Set `HERMES_HOME` if Hermes uses a non-default data directory and
 `HERMES_AGENT_ROOT` if the Hermes checkout is not at `$HERMES_HOME/hermes-agent`.
 To install a specific provider release through the remote installer, set
-`HERMES_DEVIN_ACP_VERSION`, for example `v0.3.1`.
+`HERMES_DEVIN_ACP_VERSION`, for example `v0.3.2`.
 
 ## Update and uninstall
 
 Run the install command again to update. Remove only this provider with:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.1/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.2/uninstall.sh | bash
 ```
 
 ## Troubleshooting
@@ -131,9 +131,9 @@ Read this before you install.
   Turns consume your Devin plan's included quota or on-demand credits. The plugin
   itself makes no network calls and sends no telemetry.
 - **Credentials.** The plugin stores no credentials and reads no credential files.
-  The CLI uses its own login (`devin auth login`). Hermes starts the CLI with its
-  own environment minus its always-stripped secrets (bot tokens, GitHub auth,
-  infrastructure keys). Model-provider keys in that environment are passed to the
+  The CLI uses its own login (`devin auth login`). Every CLI call (model turns,
+  `devin auth status` and `devin models list`) gets Hermes' environment minus its
+  always-stripped secrets (bot tokens, GitHub auth, infrastructure keys). Model-provider keys in that environment are passed to the
   CLI, as Hermes does for every ACP agent.
 - **Files.** When Devin reads or writes a file through ACP, Hermes answers inside
   the working directory it gave the session and applies its own file-safety rules.
