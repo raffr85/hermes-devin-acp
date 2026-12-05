@@ -197,3 +197,15 @@ def test_logged_out_cli_error_names_devin_login(providers, fake_devin, tmp_path,
     assert str(error.value) == (
         "Devin ACP session/prompt failed: Please log in to use Devin. Run `devin auth login`, then retry."
     )
+
+
+def test_cli_calls_do_not_receive_github_token(providers, fake_devin, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "ghp_must_not_leak")
+    profile = providers.get_provider_profile("devin-acp")
+    assert profile.setup_status()["logged_in"] is True
+    assert profile.discover_models()
+    events = [json.loads(line) for line in fake_devin.log.read_text().splitlines()]
+    calls = [event for event in events if "cli" in event]
+    assert {tuple(event["cli"]) for event in calls} >= {("auth", "status"), ("models", "list")}
+    assert not any(event["has_gh_token"] for event in calls)
+

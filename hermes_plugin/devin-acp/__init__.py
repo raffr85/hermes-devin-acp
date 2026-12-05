@@ -61,6 +61,9 @@ def run_cli(
     command = shutil.which(resolve_command())
     if not command:
         return None
+    # Same environment as model turns: Hermes strips bot, GitHub and infrastructure secrets.
+    from agent.acp_client import _build_subprocess_env
+
     try:
         return subprocess.run(
             [command, *args],
@@ -68,6 +71,7 @@ def run_cli(
             text=True,
             timeout=timeout,
             check=False,
+            env=_build_subprocess_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

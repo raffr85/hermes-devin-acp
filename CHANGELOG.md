@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-05
+
+### Fixed
+
+- `devin auth status` and `devin models list` now run with the same environment
+  as model turns, so Hermes strips bot, GitHub and infrastructure secrets from
+  them too. Before, these two calls inherited Hermes' full environment.
+
 ## [0.3.1] - 2026-12-04
 
 ### Fixed
@@ -127,6 +135,7 @@ contract that never shipped in Hermes and fail to load on every published versio
 - Installer, uninstaller, tests, CI, release automation, and OSS community
   documentation.
 
+[0.3.2]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/raffr85/hermes-devin-acp/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/raffr85/hermes-devin-acp/compare/v0.1.5...v0.2.0

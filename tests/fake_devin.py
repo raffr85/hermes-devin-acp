@@ -109,6 +109,7 @@ def _acp(argv: list[str]) -> int:
 
 
 def main(argv: list[str]) -> int:
+    _log({"cli": argv[:2], "has_gh_token": "GH_TOKEN" in os.environ})
     if argv[:2] == ["auth", "status"]:
         sys.stdout.write("Logged in as tester@example.com\n  Credentials path: /tmp/fake/credentials.toml\n" if _logged_in() else LOGGED_OUT_TEXT)
         return 0
