@@ -125,6 +125,8 @@ def _walk_model_entries(node: Any, rows: list[dict[str, str]], *, family_slug: s
     if model_id:
         label = _first_str(node, _LABEL_KEYS) or model_id
         row = {"id": model_id, "label": label, "note": _first_str(node, _NOTE_KEYS)}
+        if tier := _first_str(node, ("cost_tier",)):
+            row["cost_tier"] = tier
         if "." in family_slug:
             row["family_slug"] = family_slug
         rows.append(row)
@@ -170,13 +172,13 @@ def parse_models_text(output: str) -> list[dict[str, str]]:
 
 
 def _dedupe(rows: list[dict[str, str]]) -> list[dict[str, str]]:
-    seen: set[str] = set()
-    unique: list[dict[str, str]] = []
+    unique: dict[str, dict[str, str]] = {}
     for row in rows:
-        if row["id"] not in seen:
-            seen.add(row["id"])
-            unique.append(row)
-    return unique
+        first = unique.setdefault(row["id"], row.copy())
+        if first.get("cost_tier") != row.get("cost_tier"):
+            # Keep the first label, but never infer a price from conflicting entries.
+            first.pop("cost_tier", None)
+    return list(unique.values())
 
 
 @dataclass
@@ -184,6 +186,7 @@ class ModelFamily:
     row: dict[str, str]
     default_id: str
     variants: dict[str, str] = field(default_factory=dict)
+    cost_tiers: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -212,6 +215,7 @@ def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
                 family_row = {**row, "id": family_id, "label": label}
             families[family_id] = ModelFamily(row=family_row, default_id=model_id)
         family = families[family_id]
+        family.cost_tiers.add(row.get("cost_tier", ""))
         if suffix:
             level = "high" if suffix[1] == "thinking" else suffix[1]
             family.variants[level] = model_id
@@ -225,6 +229,18 @@ def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
                 family.variants.setdefault(label_suffix[1], model_id)
 
     for family_id, family in families.items():
+        # A picker row covers multiple efforts. Never advertise the first tier as
+        # the price of the whole family when some tiers differ or are missing.
+        tiers = family.cost_tiers
+        if tiers != {""}:
+            if "" in tiers:
+                cost = "Check cost per effort"
+            elif len(tiers) > 1:
+                cost = "Cost varies by effort"
+            else:
+                cost = next(iter(tiers))
+            note = family.row.get("note", "")
+            family.row = {**family.row, "note": f"{cost} · {note}" if note else cost}
         slug = family.row.get("family_slug", "")
         uid_prefix = slug.replace(".", "-")
         if slug and (family_id == uid_prefix or family_id.startswith(uid_prefix + "-")):

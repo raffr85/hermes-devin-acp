@@ -64,6 +64,12 @@ passes the corresponding Devin model ID to `devin acp --model`. Explicit Devin
 variant IDs still work when entered directly. Selecting the bare `devin-acp`
 entry lets the CLI pick its default model.
 
+In Hermes setup pickers that show model notes, the JSON catalog's `cost_tier`
+now appears before the description. A tier such as `Free` is shown only when
+all listed efforts agree. Mixed or partially reported tiers get a reminder to
+check individual efforts. Missing notes do not imply free usage. Check
+`devin models list` for current rates; these notes do not enforce spending limits.
+
 ## Configuration
 
 The defaults work for standard installations. These optional variables override
