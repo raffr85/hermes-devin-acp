@@ -97,6 +97,12 @@ curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.2/uni
 
 ## Troubleshooting
 
+The current Hermes ACP bridge is **text-only**, even for models with vision
+elsewhere. When the latest user message contains an image block, the provider
+asks you to switch providers or describe the image instead of silently sending
+just the text. On subsequent text turns, older user images are marked as
+`[image omitted]` in the transcript.
+
 **`Devin CLI was not found`** — install it and open a new shell so `devin` is in
 `PATH`.
 
@@ -119,8 +125,8 @@ verify that `HERMES_HOME` points to the same Hermes installation you run.
 The plugin registers an `external_process` `ProviderProfile` named `devin-acp`
 (aliases `devin`, `devin-subscription`). Hermes' public ACP client
 (`agent.acp_client.ACPClient`) starts `devin acp` over stdio and adapts the
-ACP conversation to its normal chat-completions transport; the plugin only adds
-the `--model` flag, `devin auth status` parsing for the setup screen, and the
+ACP conversation to its normal chat-completions transport; the plugin adds
+image input checks, the `--model` flag, `devin auth status` parsing for the setup screen, and the
 JSON model catalog. Authentication remains inside the official Devin CLI; this
 plugin does not read, copy, log, or publish Devin credentials.
 
