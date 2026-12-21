@@ -157,6 +157,36 @@ def _client(profile, creds, tmp_path, **overrides):
     return profile.create_client(**{**kwargs, **overrides})
 
 
+@pytest.mark.parametrize("kind", ["image_url", "input_image", "image"])
+def test_image_input_is_not_silently_discarded(providers, fake_devin, tmp_path, kind):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    profile = providers.get_provider_profile("devin-acp")
+    client = _client(profile, resolve_external_process_provider_credentials("devin-acp"), tmp_path)
+    image = {"type": kind, "image_url": {"url": "data:image/png;base64,AA=="}}
+    text = {"type": "text", "text": "What color?"}
+    for content in ([text, image], [image], image):
+        messages = [{"role": "user", "content": content}]
+        result = client.chat.completions.create(model="swe-1-6-fast", messages=messages)
+        notice = result.choices[0].message.content
+        assert "text-only" in notice and "not sent" in notice and "base64" not in notice
+    # Hermes can merge adjacent user turns after an exception. A local notice
+    # must complete the turn so a text-only follow-up can reach the model.
+    history = [
+        {"role": "user", "content": [text, image]},
+        {"role": "assistant", "content": notice},
+        {"role": "user", "content": [{"type": "text", "text": "New question"}]},
+    ]
+    response = client.chat.completions.create(model="swe-1-6-fast", messages=history)
+    assert history[0]["content"][1] == image
+    assert response.choices[0].message.content == "pong from swe-1-6-fast"
+    events = [json.loads(line) for line in fake_devin.log.read_text().splitlines()]
+    prompts = [event["prompt"] for event in events if "prompt" in event]
+    assert len(prompts) == 1
+    assert "New question" in prompts[0] and "[image omitted]" in prompts[0]
+    assert "base64" not in prompts[0]
+
+
 def test_loading_and_using_the_plugin_emits_no_deprecation_warning(providers, fake_devin, tmp_path, monkeypatch):
     from hermes_cli.auth import resolve_external_process_provider_credentials
 
