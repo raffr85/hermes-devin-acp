@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import statistics
 import sys
 import time
@@ -72,7 +73,7 @@ def percentile(values: list[float], fraction: float) -> float:
 
 def run_config(module, *, model: str, turns: int, stream: bool, cwd: Path, only: str = "") -> dict:
     client = module.client_class()(
-        api_key="devin", base_url="acp://devin-acp", command="devin", args=["acp"], acp_cwd=str(cwd))
+        api_key="devin", base_url="acp://devin-acp", command=shutil.which(module.resolve_command()) or module.resolve_command(), args=["acp"], acp_cwd=str(cwd))
 
     stats = {"prompt_chars": [], "requests": {}, "spawns": 0, "last_sent": 0}
     original_run = client._run_prompt
@@ -110,6 +111,7 @@ def run_config(module, *, model: str, turns: int, stream: bool, cwd: Path, only:
             error = ""
             answer = ""
             timings: dict = {}
+            calls = []
             try:
                 kwargs = {"model": model, "messages": history, "timeout": 300, "session_id": "benchmark"}
                 if tools:
@@ -126,7 +128,7 @@ def run_config(module, *, model: str, turns: int, stream: bool, cwd: Path, only:
                         if delta.tool_calls:
                             calls.extend(delta.tool_calls)
                     answer = "".join(pieces)
-                    timings = dict(client.last_stream_timings)
+                    timings = dict(getattr(client, "last_stream_timings", {}))
                     if calls:
                         answer += " " + json.dumps(
                             [{"name": c.function.name, "arguments": c.function.arguments} for c in calls])
@@ -179,7 +181,7 @@ CONFIGS = {
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="swe-2-1-medium")
-    parser.add_argument("--turns", type=int, default=3)
+    parser.add_argument("--turns", type=int, choices=range(1, len(TURNS) + 1), default=3)
     parser.add_argument("--configs", default="stateless,resident,reuse")
     parser.add_argument("--stream", action="store_true")
     parser.add_argument("--only", default="", help="run one named turn, e.g. tool")
@@ -192,8 +194,9 @@ def main() -> int:
     workdir = Path(args.cwd) if args.cwd else REPO_ROOT / ".e2e-work"
     workdir.mkdir(parents=True, exist_ok=True)
 
-    report = {"model": args.model, "turns": args.turns,        "stream": args.stream, "only": args.only,
-              "devin": os.popen("devin --version 2>&1").read().strip()[:80], "configs": {}}
+    version = module.run_cli(["--version"])
+    report = {"model": args.model, "turns": args.turns, "stream": args.stream, "only": args.only,
+              "devin": version.stdout.strip()[:80] if version else "unknown", "configs": {}}
     for name in [part.strip() for part in args.configs.split(",") if part.strip()]:
         if name not in CONFIGS:
             raise SystemExit(f"unknown config {name!r}")
@@ -215,7 +218,7 @@ def main() -> int:
     if args.json:
         Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"wrote {args.json}")
-    return 0
+    return int(any(result["errors"] for result in report["configs"].values()))
 
 
 if __name__ == "__main__":

@@ -159,3 +159,18 @@ def test_stream_close_retires_only_the_interrupted_connection(reuse, devin, fake
     monkeypatch.delenv("FAKE_DEVIN_CHUNK_DELAY_MS")
     assert ask(client, [{"role": "user", "content": "fresh"}], "A").startswith("pong")
     assert len({e["pid"] for e in prompts(fake_devin)}) == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_measurement_script_covers_all_modes(reuse, fake_devin, tmp_path, monkeypatch, stream):
+    from scripts.e2e_real import CONFIGS, run_config
+
+    for name, settings in CONFIGS.items():
+        for key, value in settings.items():
+            monkeypatch.setenv(key, value)
+        report = run_config(reuse, model=MODEL, turns=2, stream=stream, cwd=tmp_path)
+        assert report["errors"] == 0, report
+        assert report["spawns"] == (2 if name == "stateless" else 1)
+        if name == "reuse":
+            assert report["requests"]["session/new"] == 1
+            assert report["rows"][1]["sent_chars"] < report["rows"][1]["prompt_chars"]

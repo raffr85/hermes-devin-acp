@@ -438,7 +438,7 @@ def client_class() -> type:
             user has. Approval is decided per request from the current setting, never remembered
             here, so nothing carries into another session, conversation, model or workspace.
             """
-            if allow_file_requests and msg.get("method") == "session/request_permission":
+            if allow_file_requests and msg.get("method") == "session/request_permission" and msg.get("id") is not None:
                 reply = permission_reply(msg, allow=auto_approve_kinds())
                 if reply is not None and process.stdin is not None:
                     process.stdin.write(json.dumps(reply) + "\n")
@@ -453,7 +453,7 @@ def client_class() -> type:
             """Remember the history and tool schemas: they decide whether a session may continue.
 
             ``stream=True`` from a caller that asks for it directly is served by
-            ``_stream_completion``; everything else keeps Hermes' buffered path.
+            ``stream_completion``. Other calls use the buffered path.
             """
             messages = _text_only_messages(messages or [])
             state = self._request_state
@@ -461,7 +461,8 @@ def client_class() -> type:
             state.messages = messages or []
             state.tools = tools or []
             state.tool_choice = kwargs.get("tool_choice")
-            state.conversation = str(kwargs.pop("session_id", "") or "").strip()
+            identity = kwargs.pop("session_id", None)
+            state.conversation = identity if isinstance(identity, str) and identity.strip() else ""
             kwargs["model"] = explicit_model(self._base_acp_args) or kwargs.get("model")
             try:
                 if not state.image_notice and kwargs.get("stream") and resident_enabled():

@@ -148,3 +148,21 @@ def test_without_the_resident_transport_the_buffered_chunks_are_returned(devin, 
 
     assert len(chunks) == 2, "the buffered path synthesises a data chunk and a usage chunk"
     assert chunks[0].choices[0].delta.content == f"pong from {MODEL}"
+
+
+@pytest.mark.parametrize("text", ['plain {"answer": 123}', "literal <tool", "one < two", "before {x} after"])
+def test_literal_text_survives_partial_markers_and_stale_frames(streaming, text):
+    client, control = streaming
+    control.write_text(json.dumps({"response_text": text, "stale_chunk": "1"}), encoding="utf-8")
+    messages, _, chunks = parts(stream(client))
+    assert "".join(messages) == text
+    assert chunks[-2].choices[0].finish_reason == "stop"
+
+
+def test_streaming_bare_tool_json_is_parsed_exactly_once(streaming):
+    client, control = streaming
+    call = {"id": "t1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+    control.write_text(json.dumps({"response_text": json.dumps(call)}), encoding="utf-8")
+    messages, _, chunks = parts(stream(client))
+    assert not messages
+    assert [c.function.name for c in chunks[-2].choices[0].delta.tool_calls] == ["read"]

@@ -314,6 +314,9 @@ def _acp(argv: list[str]) -> int:
                 text = f"pong from {model}: {(tail or prompt_text.strip())[:60]}"
             else:
                 text = f"pong from {model}"
+            text = _control("response_text", "") or text
+            if _control("stale_chunk", ""):
+                _notify("stale-session", "agent_message_chunk", "stale", pid=pid)
             thought_chunks = _split_into(f"thinking about {model}", thought_count) if thought_count > 0 else []
             message_chunks = _split_into(text, chunk_count)
             pairs = [("agent_thought_chunk", piece) for piece in thought_chunks]

@@ -222,6 +222,11 @@ class ResidentACPConnection:
                 and incoming["sessionId"] != params.get("sessionId")
             ):
                 continue
+            if message.get("method") == "session/update" and (
+                method != "session/prompt" or not isinstance(incoming, dict)
+                or incoming.get("sessionId") != params.get("sessionId")
+            ):
+                continue
             if on_update is not None and message.get("method") == "session/update":
                 # Hand the chunk to the stream consumer *now*, before the turn's result exists.
                 raw_params = message.get("params")

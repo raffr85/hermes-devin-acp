@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import queue
 import threading
 import time
@@ -70,7 +71,7 @@ def stream_completion(
         finally:
             self._request_state.__dict__.clear()
 
-    thread = threading.Thread(target=worker, daemon=True)
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(worker,), daemon=True)
 
     def chunks() -> Any:
         # Hold a possible XML or JSON tool block until Hermes can parse it.
@@ -85,9 +86,9 @@ def stream_completion(
                 kind, text = item[1], item[2]
                 is_thought = kind == "agent_thought_chunk"
                 if not is_thought:
-                    pending += text
                     if buffering:
                         continue
+                    pending += text
                     boundary = min(
                         (
                             i
@@ -122,9 +123,8 @@ def stream_completion(
                 timings["completed"] = time.monotonic() - started
                 parsed, cleaned = extract_tool_calls_from_text(item[1])
                 if pending:
-                    remainder = (
-                        cleaned[len(emitted.rstrip()) :] if cleaned.startswith(emitted.rstrip()) else pending
-                    )
+                    # Preserve literal JSON and spaces. Never replay a parsed tool block.
+                    remainder = item[1][len(emitted):] if not parsed else cleaned.removeprefix(emitted.strip())
                     if remainder:
                         delta = SimpleNamespace(
                             role=None,
