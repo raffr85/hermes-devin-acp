@@ -111,17 +111,15 @@ def _log(entry: dict) -> None:
             fh.write(json.dumps(entry) + "\n")
 
 
-def _send(message: dict) -> None:
-    sys.stdout.write(json.dumps(message) + "\n")
-    sys.stdout.flush()
+def _frame(message: dict) -> bytes:
+    return (json.dumps(message) + "\n").encode("utf-8")
 
 
-def _send_bytes(message: dict) -> int:
-    """Send one frame and report its size, so the log can carry payload bytes."""
-    line = json.dumps(message) + "\n"
-    sys.stdout.write(line)
-    sys.stdout.flush()
-    return len(line.encode("utf-8"))
+def _send_frame(frame: bytes) -> None:
+    # Hermes can terminate the child immediately after reading a reply.
+    # Persist the corresponding measurement before releasing the frame.
+    sys.stdout.buffer.write(frame)
+    sys.stdout.buffer.flush()
 
 
 def _split_into(text: str, count: int) -> list[str]:
@@ -137,13 +135,14 @@ def _split_into(text: str, count: int) -> list[str]:
 
 
 def _notify(session_id: str, kind: str, text: str, *, pid: int) -> None:
-    size = _send_bytes({
+    frame = _frame({
         "jsonrpc": "2.0",
         "method": "session/update",
         "params": {"sessionId": session_id, "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}}},
     })
     _log({"kind": "notify", "t": time.time(), "pid": pid, "sessionId": session_id,
-          "sessionUpdate": kind, "bytes": size, "text_len": len(text)})
+          "sessionUpdate": kind, "bytes": len(frame), "text_len": len(text)})
+    _send_frame(frame)
 
 
 def _acp(argv: list[str]) -> int:
@@ -230,10 +229,11 @@ def _acp(argv: list[str]) -> int:
         method, request_id, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
         _log_in(raw, msg)
         if method == "initialize":
-            size = _send_bytes({"jsonrpc": "2.0", "id": request_id,
+            frame = _frame({"jsonrpc": "2.0", "id": request_id,
                                 "result": {"protocolVersion": 1, "agentCapabilities": {}}})
             _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                  "method": method, "bytes": size})
+                  "method": method, "bytes": len(frame)})
+            _send_frame(frame)
         elif method == "session/new":
             sessions += 1
             session_id = f"fake-session-{pid}-{sessions}"
@@ -245,16 +245,18 @@ def _acp(argv: list[str]) -> int:
                 "currentValue": model,
                 "options": [{"value": m, "name": m} for m in MODEL_IDS],
             }
-            size = _send_bytes({"jsonrpc": "2.0", "id": request_id,
+            frame = _frame({"jsonrpc": "2.0", "id": request_id,
                                 "result": {"sessionId": session_id, "configOptions": [option]}})
             _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                  "method": method, "bytes": size, "sessionId": session_id})
+                  "method": method, "bytes": len(frame), "sessionId": session_id})
+            _send_frame(frame)
         elif method == "session/set_config_option":
             model = str(params.get("value") or model)
             _log({"set_config_option": params, "pid": pid, "t": time.time()})
-            size = _send_bytes({"jsonrpc": "2.0", "id": request_id, "result": {}})
+            frame = _frame({"jsonrpc": "2.0", "id": request_id, "result": {}})
             _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                  "method": method, "bytes": size})
+                  "method": method, "bytes": len(frame)})
+            _send_frame(frame)
         elif method == "session/cancel":
             # Cancelling outside a prompt: ACP sends nothing back, the turn is already gone.
             _log({"kind": "cancelled", "t": time.time(), "pid": pid, "sessionId": params.get("sessionId"),
@@ -270,26 +272,28 @@ def _acp(argv: list[str]) -> int:
             _log({"prompt": prompt_text, "model": model, "pid": pid, "t": time.time(),
                   "sessionId": params.get("sessionId") or session_id})
             if not _logged_in():
-                size = _send_bytes({"jsonrpc": "2.0", "id": request_id,
+                frame = _frame({"jsonrpc": "2.0", "id": request_id,
                                     "error": {"code": -32000, "message": "Please log in to use Devin."}})
                 _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                      "method": method, "bytes": size, "error": "auth_required"})
+                      "method": method, "bytes": len(frame), "error": "auth_required"})
+                _send_frame(frame)
                 continue
             cancel: dict | None = None
             if cancel_delay:
                 cancel = _await_cancelable(cancel_delay)
             if cancel is None and prompt_error == "rpc":
-                size = _send_bytes({"jsonrpc": "2.0", "id": request_id,
+                frame = _frame({"jsonrpc": "2.0", "id": request_id,
                                     "error": {"code": -32000, "message": "Devin rejected the prompt."}})
                 _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                      "method": method, "bytes": size, "error": "rpc"})
+                      "method": method, "bytes": len(frame), "error": "rpc"})
+                _send_frame(frame)
                 continue
             if cancel is None and prompt_error == "silent":
                 continue
             permission_kind = _control("permission_kind", "")
             if permission_kind:
                 permission_id = f"perm-{request_id}"
-                _send_bytes({
+                _send_frame(_frame({
                     "jsonrpc": "2.0", "id": permission_id, "method": "session/request_permission",
                     "params": {
                         "sessionId": session_id,
@@ -300,7 +304,7 @@ def _acp(argv: list[str]) -> int:
                             {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
                         ],
                     },
-                })
+                }))
                 answer = _await_response(permission_id)
                 outcome = (answer.get("result") or {}).get("outcome") or {}
                 _log({"kind": "permission", "t": time.time(), "pid": pid, "sessionId": session_id,
@@ -349,11 +353,12 @@ def _acp(argv: list[str]) -> int:
                     _log({"kind": "exit", "t": time.time(), "pid": pid, "reason": "crash_after_chunk"})
                     return 1
             if cancel is not None:
-                size = _send_bytes({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "cancelled"}})
+                frame = _frame({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "cancelled"}})
                 _log({"kind": "cancelled", "t": time.time(), "pid": pid, "sessionId": session_id,
                       "during": "prompt"})
                 _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                      "method": method, "bytes": size, "stopReason": "cancelled"})
+                      "method": method, "bytes": len(frame), "stopReason": "cancelled"})
+                _send_frame(frame)
                 continue
             if prompt_error == "exit":
                 _log({"kind": "exit", "t": time.time(), "pid": pid, "reason": "prompt_error_exit"})
@@ -361,20 +366,23 @@ def _acp(argv: list[str]) -> int:
             if delay:
                 cancel = _await_cancelable(delay)
             if cancel is not None:
-                size = _send_bytes({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "cancelled"}})
+                frame = _frame({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "cancelled"}})
                 _log({"kind": "cancelled", "t": time.time(), "pid": pid, "sessionId": session_id,
                       "during": "prompt"})
                 _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                      "method": method, "bytes": size, "stopReason": "cancelled"})
+                      "method": method, "bytes": len(frame), "stopReason": "cancelled"})
+                _send_frame(frame)
                 continue
-            size = _send_bytes({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
+            frame = _frame({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
             _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                  "method": method, "bytes": size, "sessionId": params.get("sessionId") or session_id})
+                  "method": method, "bytes": len(frame), "sessionId": params.get("sessionId") or session_id})
+            _send_frame(frame)
         elif request_id is not None:
-            size = _send_bytes({"jsonrpc": "2.0", "id": request_id,
+            frame = _frame({"jsonrpc": "2.0", "id": request_id,
                                 "error": {"code": -32601, "message": f"unknown method {method}"}})
             _log({"kind": "rpc_out", "t": time.time(), "pid": pid, "rid": request_id,
-                  "method": method, "bytes": size, "error": "unknown_method"})
+                  "method": method, "bytes": len(frame), "error": "unknown_method"})
+            _send_frame(frame)
     _log({"kind": "exit", "t": time.time(), "pid": pid, "reason": "stdin_closed"})
     return 0
 
