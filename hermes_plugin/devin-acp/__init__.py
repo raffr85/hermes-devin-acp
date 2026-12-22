@@ -1,6 +1,6 @@
 """Devin subscription provider for Hermes Agent via ACP.
 
-Hermes spawns ``devin acp`` over stdio for every turn through the upstream
+Hermes launches ``devin acp`` over stdio through the upstream
 ``external_process`` provider contract (``process_command``/``process_args`` on
 ``ProviderProfile`` plus ``create_client``/``discover_models``/``setup_status``).
 Authentication stays inside the official Devin CLI.
@@ -8,6 +8,7 @@ Authentication stays inside the official Devin CLI.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -20,6 +21,29 @@ from typing import Any
 
 from providers import register_provider
 from providers.base import ProviderProfile
+
+from .permissions import auto_approve_kinds, permission_reply, with_permission_mode
+from .resident import ResidentACPConnection as ResidentACPConnection
+from .resident import (
+    close_residents,
+    resident_enabled,
+    resident_turn,
+    session_reuse_enabled,
+)
+from .resident import diagnostics as diagnostics
+from .resident import resident_count as resident_count
+from .sessions import (
+    SessionRecord,
+    _sessions,
+    _state_is_unknown,
+    messages_fingerprint,
+    render_delta,
+    system_fingerprint,
+    tools_fingerprint,
+)
+from .sessions import SessionRegistry as SessionRegistry
+from .sessions import session_registry as session_registry
+from .streaming import stream_completion
 
 PROVIDER_ID = "devin-acp"
 DEFAULT_COMMAND = "devin"
@@ -125,6 +149,8 @@ def _walk_model_entries(node: Any, rows: list[dict[str, str]], *, family_slug: s
     if model_id:
         label = _first_str(node, _LABEL_KEYS) or model_id
         row = {"id": model_id, "label": label, "note": _first_str(node, _NOTE_KEYS)}
+        if tier := _first_str(node, ("cost_tier",)):
+            row["cost_tier"] = tier
         if "." in family_slug:
             row["family_slug"] = family_slug
         rows.append(row)
@@ -170,13 +196,13 @@ def parse_models_text(output: str) -> list[dict[str, str]]:
 
 
 def _dedupe(rows: list[dict[str, str]]) -> list[dict[str, str]]:
-    seen: set[str] = set()
-    unique: list[dict[str, str]] = []
+    unique: dict[str, dict[str, str]] = {}
     for row in rows:
-        if row["id"] not in seen:
-            seen.add(row["id"])
-            unique.append(row)
-    return unique
+        first = unique.setdefault(row["id"], row.copy())
+        if first.get("cost_tier") != row.get("cost_tier"):
+            # Keep the first label, but never infer a price from conflicting entries.
+            first.pop("cost_tier", None)
+    return list(unique.values())
 
 
 @dataclass
@@ -184,6 +210,7 @@ class ModelFamily:
     row: dict[str, str]
     default_id: str
     variants: dict[str, str] = field(default_factory=dict)
+    cost_tiers: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -212,6 +239,7 @@ def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
                 family_row = {**row, "id": family_id, "label": label}
             families[family_id] = ModelFamily(row=family_row, default_id=model_id)
         family = families[family_id]
+        family.cost_tiers.add(row.get("cost_tier", ""))
         if suffix:
             level = "high" if suffix[1] == "thinking" else suffix[1]
             family.variants[level] = model_id
@@ -225,6 +253,18 @@ def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
                 family.variants.setdefault(label_suffix[1], model_id)
 
     for family_id, family in families.items():
+        # A picker row covers multiple efforts. Never advertise the first tier as
+        # the price of the whole family when some tiers differ or are missing.
+        tiers = family.cost_tiers
+        if tiers != {""}:
+            if "" in tiers:
+                cost = "Check cost per effort"
+            elif len(tiers) > 1:
+                cost = "Cost varies by effort"
+            else:
+                cost = next(iter(tiers))
+            note = family.row.get("note", "")
+            family.row = {**family.row, "note": f"{cost} · {note}" if note else cost}
         slug = family.row.get("family_slug", "")
         uid_prefix = slug.replace(".", "-")
         if slug and (family_id == uid_prefix or family_id.startswith(uid_prefix + "-")):
@@ -235,16 +275,62 @@ def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
     return families
 
 
+def explicit_model(args: list[str]) -> str:
+    """Apply the CLI override to both spawn and ACP session selection."""
+    for index, arg in enumerate(args):
+        if arg == "--model" and index + 1 < len(args):
+            return args[index + 1].strip()
+        if arg.startswith("--model="):
+            return arg.partition("=")[2].strip()
+    return ""
+
+
 def with_model_flag(args: list[str], model: str) -> list[str]:
     """``devin acp --model <id>`` binds every session the child opens to the selected model."""
     model = (model or "").strip()
-    if not model or model == PROVIDER_ID or "--model" in args or "--cloud" in args:
+    if not model or model == PROVIDER_ID or any(
+        arg in ("--model", "--cloud") or arg.startswith("--model=") for arg in args
+    ):
         return list(args)
     return [*args, "--model", model]
 
 
+def _text_only_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Mark historical images; None means the current turn needs an image."""
+    result = list(messages)
+    latest_user = True
+    for index in reversed(range(len(result))):
+        message = result[index]
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        parts = content if isinstance(content, list) else [content]
+        rendered = []
+        for part in parts:
+            if isinstance(part, dict) and part.get("type") in ("image_url", "image", "input_image"):
+                if latest_user:
+                    return None
+                rendered.append("[image omitted]")
+            else:
+                rendered.append(part)
+        if rendered != parts:
+            result[index] = {**message, "content": rendered}
+        latest_user = False
+    return result
+
+
 class _RequestState(threading.local):
     model: str = ""
+    image_notice: bool = False
+    pending: tuple | None = None
+    conversation: str = ""
+    tool_choice: Any = None
+    connection: Any = None
+    cancelled: Any = None
+    messages: list[dict[str, Any]] | None = None
+    tools: list[dict[str, Any]] | None = None
+    created_session: str = ""
+    on_update: Any = None
 
 
 _client_class: type | None = None
@@ -280,11 +366,20 @@ def client_class() -> type:
 
         def __init__(self, **kwargs: Any):
             self._request_state = _RequestState()
+            self._close_epoch = 0
             super().__init__(**kwargs)
+
+        def close(self) -> None:
+            close_residents(self)
+            super().close()
 
         @property
         def _acp_args(self) -> list[str]:
-            return with_model_flag(self._base_acp_args, self._request_state.model)
+            # Permission mode is a global CLI option, so it goes before the subcommand; the model is
+            # a subcommand option and stays after it. Both are resolved per spawn, so a settings
+            # change applies to the next client without a restart.
+            base = with_permission_mode(self._base_acp_args)
+            return with_model_flag(base, self._request_state.model)
 
         @_acp_args.setter
         def _acp_args(self, value: list[str]) -> None:
@@ -298,11 +393,225 @@ def client_class() -> type:
             model: str | None = None,
             **kwargs: Any,
         ) -> tuple[str, str]:
+            if self._request_state.image_notice:
+                notice = (
+                    "[Devin ACP plugin] Request not sent: this bridge is text-only. "
+                    "Switch to a vision provider or describe the image in text."
+                )
+                return notice, ""
+            model = explicit_model(self._base_acp_args) or model
             self._request_state.model = str(model or "").strip()
+            self._request_state.created_session = ""
             try:
-                return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
+                if not resident_enabled():
+                    return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
+                deadline = time.monotonic() + timeout_seconds
+                with resident_turn(self, deadline) as connection:
+                    state = self._request_state
+                    state.connection = connection
+                    state.deadline = deadline
+                    if session_reuse_enabled() and state.conversation:
+                        return self._run_prompt_with_sessions(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
+                    _sessions.discard(connection.key)
+                    try:
+                        return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
+                    except BaseException as exc:
+                        self._recover(connection, exc, state.created_session)
+                        raise
             finally:
                 self._request_state.model = ""
+                self._request_state.connection = None
+
+        def _handle_server_message(
+            self,
+            msg: dict[str, Any],
+            *,
+            process: Any,
+            cwd: str,
+            text_parts: list[str] | None,
+            reasoning_parts: list[str] | None,
+            allow_file_requests: bool = True,
+        ) -> bool:
+            """Answer ``session/request_permission`` when the user opted in; otherwise defer.
+
+            Deferring means Hermes' own client answers ``cancelled`` — the behaviour every existing
+            user has. Approval is decided per request from the current setting, never remembered
+            here, so nothing carries into another session, conversation, model or workspace.
+            """
+            if allow_file_requests and msg.get("method") == "session/request_permission" and msg.get("id") is not None:
+                reply = permission_reply(msg, allow=auto_approve_kinds())
+                if reply is not None and process.stdin is not None:
+                    process.stdin.write(json.dumps(reply) + "\n")
+                    process.stdin.flush()
+                    return True
+            return super()._handle_server_message(
+                msg, process=process, cwd=cwd, text_parts=text_parts,
+                reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
+            )
+
+        def _create_chat_completion(self, *, messages: Any = None, tools: Any = None, **kwargs: Any) -> Any:
+            """Remember the history and tool schemas: they decide whether a session may continue.
+
+            ``stream=True`` from a caller that asks for it directly is served by
+            ``stream_completion``. Other calls use the buffered path.
+            """
+            messages = _text_only_messages(messages or [])
+            state = self._request_state
+            state.image_notice = messages is None
+            state.messages = messages or []
+            state.tools = tools or []
+            state.tool_choice = kwargs.get("tool_choice")
+            identity = kwargs.pop("session_id", None)
+            state.conversation = identity if isinstance(identity, str) and identity.strip() else ""
+            kwargs["model"] = explicit_model(self._base_acp_args) or kwargs.get("model")
+            try:
+                if not state.image_notice and kwargs.get("stream") and resident_enabled():
+                    return stream_completion(self, messages=state.messages, tools=tools, **kwargs)
+                completion = super()._create_chat_completion(messages=state.messages, tools=tools, **kwargs)
+                if state.pending is not None:
+                    # Hermes has now parsed the response, including any generated tool IDs.
+                    record, history, continued = state.pending
+                    reply = completion.choices[0].message
+                    calls = tuple((c.id, c.function.name, c.function.arguments) for c in reply.tool_calls or ())
+                    _sessions.complete(record, messages=history, response=reply.content or "",
+                                       tool_calls=calls, continued=continued)
+                return completion
+            finally:
+                state.__dict__.clear()
+
+        def _run_prompt_with_sessions(
+            self,
+            prompt_text: str,
+            *,
+            timeout_seconds: float,
+            model: str | None = None,
+            **kwargs: Any,
+        ) -> tuple[str, str]:
+            """Continue the session this conversation already owns, or open a new one.
+
+            A continued turn sends only the new user message: the session already holds the
+            preamble and the transcript it produced. Everything that could make that unsafe is
+            rejected by ``SessionRecord.reuse_verdict`` and costs a full new session instead.
+            """
+            raw_messages = list(self._request_state.messages or [])
+            messages = messages_fingerprint(raw_messages)
+            system_fp = system_fingerprint(raw_messages)
+            tools_fp = tools_fingerprint([self._request_state.tools, self._request_state.tool_choice])
+            model_id = str(model or "").strip()
+            connection = self._request_state.connection
+            record, _verdict = _sessions.claim(
+                key=connection.key, conversation=self._request_state.conversation, messages=messages, model=model_id,
+                tools_fingerprint=tools_fp, cwd=self._acp_cwd, generation=connection.generation,
+                system_fingerprint=system_fp,
+            )
+            if record is not None:
+                # The session already holds everything up to and including the reply it gave, so
+                # only the messages after that echo are new: tool results, then the user's turn.
+                delta = render_delta(raw_messages[len(record.sent_history) + 1:])
+                try:
+                    text, reasoning = self._continue_session(
+                        connection, record, delta, timeout_seconds=timeout_seconds,
+                    )
+                except BaseException as exc:
+                    _sessions.fail(record, f"prompt_failed:{type(exc).__name__}")
+                    self._recover(connection, exc, record.session_id)
+                    raise
+                self._request_state.pending = (record, messages, True)
+                return text, reasoning
+
+            try:
+                text, reasoning = super()._run_prompt(
+                    prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs,
+                )
+            except BaseException as exc:
+                self._recover(connection, exc, self._request_state.created_session)
+                raise
+            if session_id := self._request_state.created_session:
+                record = _sessions.register(
+                    key=connection.key, conversation=self._request_state.conversation, session_id=session_id, model=model_id,
+                    tools_fingerprint=tools_fp, cwd=self._acp_cwd, generation=connection.generation,
+                    messages=messages, response="", pending=True,
+                    system_fingerprint=system_fp,
+                )
+                self._request_state.pending = (record, messages, False)
+            return text, reasoning
+
+        def _recover(self, connection: Any, exc: BaseException, session_id: str = "") -> None:
+            """Cancel what may still be running, retire the process, and drop its sessions.
+
+            Only for turns whose outcome is unknown: a clean JSON-RPC error leaves the process
+            usable, and nothing here retries the prompt — the caller sees the failure.
+            """
+            if not _state_is_unknown(exc):
+                return
+            if session_id:
+                connection.cancel(session_id)
+                connection.await_cancel_ack()
+            connection.poison(f"turn_failed:{type(exc).__name__}")
+            _sessions.invalidate(key=connection.key, reason=f"turn_failed:{type(exc).__name__}")
+
+        def _continue_session(
+            self,
+            connection: Any,
+            record: SessionRecord,
+            delta: str,
+            *,
+            timeout_seconds: float,
+        ) -> tuple[str, str]:
+            """Send only the not-yet-seen messages to an existing session and collect its answer."""
+            deadline = self._request_state.deadline
+            text_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            connection.request(
+                "session/prompt",
+                {"sessionId": record.session_id, "prompt": [{"type": "text", "text": delta}]},
+                deadline=deadline,
+                text_parts=text_parts,
+                reasoning_parts=reasoning_parts,
+                on_update=self._request_state.on_update,
+            )
+            return "".join(text_parts), "".join(reasoning_parts)
+
+        @contextlib.contextmanager
+        def _session(self, timeout_seconds: float, *, allow_file_requests: bool = True):
+            """Stateless by default; ``HERMES_DEVIN_ACP_RESIDENT=1`` reuses one child process.
+
+            Residency removes the spawn and the ``initialize`` handshake per turn only: every
+            turn still opens its own ``session/new``, which is what ACP-03 replaces.
+            """
+            if self._request_state.connection is None:
+                with super()._session(timeout_seconds, allow_file_requests=allow_file_requests) as pair:
+                    yield pair
+                return
+            connection = self._request_state.connection
+            deadline = self._request_state.deadline
+            session = connection.request(
+                "session/new",
+                {"cwd": self._acp_cwd, "mcpServers": []},
+                deadline=deadline,
+                allow_file_requests=allow_file_requests,
+            ) or {}
+            if not str(session.get("sessionId") or "").strip():
+                raise RuntimeError(f"{self.label} did not return a sessionId.")
+            self._request_state.created_session = str(session.get("sessionId") or "").strip()
+            def request(
+                method: str,
+                params: dict[str, Any],
+                *,
+                text_parts: list[str] | None = None,
+                reasoning_parts: list[str] | None = None,
+            ) -> Any:
+                return connection.request(
+                    method,
+                    params,
+                    deadline=deadline,
+                    text_parts=text_parts,
+                    reasoning_parts=reasoning_parts,
+                    allow_file_requests=allow_file_requests,
+                    on_update=self._request_state.on_update,
+                )
+            yield session, request
+
 
     _client_class = DevinACPClient
     return DevinACPClient
@@ -326,7 +635,13 @@ class DevinACPProfile(ProviderProfile):
     def create_client(self, **client_kwargs: Any) -> Any:
         return client_class()(**client_kwargs)
 
-    def build_api_kwargs_extras(
+    def build_api_kwargs_extras(self, **context: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        body, top = self._model_kwargs(**context)
+        if session_reuse_enabled() and context.get("session_id"):
+            top = {**top, "session_id": context["session_id"]}
+        return body, top
+
+    def _model_kwargs(
         self, *, reasoning_config: dict | None = None, model: str | None = None, **context: Any,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         base = super().build_api_kwargs_extras(reasoning_config=reasoning_config, model=model, **context)

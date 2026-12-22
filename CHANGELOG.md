@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-22
+
+### Fixed
+
+- Apply an explicit `--model ID` or `--model=ID` at launch and session selection,
+  avoiding duplicate options and unintended picker overrides (#14, #15).
+- Return a local text-only notice for current user images. Mark older images in
+  the transcript without changing saved history (#11, #13).
+- Show reported cost tiers in model notes and flag partial or mixed pricing (#10, #12).
+
+### Added
+
+- Optional resident ACP processes, bounded session continuation, cancellation and
+  live streaming for direct callers (#9). Process reuse and session reuse default
+  to off. Continuation requires a stable conversation ID and matching history.
+- Optional CLI permission modes and explicit one-time approvals by tool kind.
+  The default keeps the CLI configuration and cancels ACP permission requests.
+- Cross-platform integration tests and an opt-in measurement script.
+
+Thanks to @yqecea and @YusukeOshima-5564 for the fixes, transport work and measurements.
+
 ## [0.3.2] - 2026-12-05
 
 ### Fixed
@@ -135,6 +156,7 @@ contract that never shipped in Hermes and fail to load on every published versio
 - Installer, uninstaller, tests, CI, release automation, and OSS community
   documentation.
 
+[0.3.3]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/raffr85/hermes-devin-acp/compare/v0.2.0...v0.3.0

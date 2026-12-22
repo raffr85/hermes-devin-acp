@@ -45,6 +45,33 @@ def test_parse_models_json_skips_empty_families(plugin_module):
     assert plugin_module.parse_models_json(json.dumps(payload)) == []
 
 
+def test_discovery_includes_cli_cost_tiers_without_guessing(plugin_module, monkeypatch):
+    payload = {"families": [{"slug": "swe-2.1", "variants": [
+        {"model_uid": "swe-2-1-medium", "cost_tier": "Free", "description": "Balanced"},
+        {"model_uid": "swe-2-1-high", "cost_tier": "Free"},
+        {"model_uid": "swe-2-1-medium-lightning", "cost_tier": "High cost"},
+        {"model_uid": "swe-2-1-medium-priority", "cost_tier": "Low cost"},
+        {"model_uid": "swe-2-1-high-priority", "cost_tier": "High cost"},
+        {"model_uid": "other-low", "cost_tier": "Free"},
+        {"model_uid": "other-high"},
+        {"model_uid": "duplicate", "cost_tier": "Free"},
+        {"model_uid": "duplicate", "cost_tier": "High cost"},
+        {"model_uid": "unpriced", "description": "No tier"},
+    ]}]}
+    monkeypatch.setattr(plugin_module, "run_cli", lambda *a, **kw: subprocess.CompletedProcess(
+        [], 0, stdout=json.dumps(payload), stderr="",
+    ))
+    rows = plugin_module.devin_acp.discover_models()
+    assert {row["id"]: row["note"] for row in rows} == {
+        "swe-2.1": "Free · Balanced",
+        "swe-2.1-lightning": "High cost",
+        "swe-2.1-priority": "Cost varies by effort",
+        "other": "Check cost per effort",
+        "duplicate": "",
+        "unpriced": "No tier",
+    }
+
+
 def test_group_model_variants_preserves_speed_context_and_sidekick(plugin_module):
     ids = [
         "swe-2-1-medium", "swe-2-1", "swe-2-1-max", "swe-2-1-max-lightning",
@@ -125,7 +152,9 @@ def test_parse_auth_status_uses_output_not_exit_code(plugin_module, output, retu
         (["acp"], "", ["acp"]),
         (["acp"], "devin-acp", ["acp"]),
         (["acp", "--model", "gpt"], "opus", ["acp", "--model", "gpt"]),
+        (["acp", "--model=opus"], "swe-2-1", ["acp", "--model=opus"]),
         (["acp", "--cloud"], "opus", ["acp", "--cloud"]),
+        (["acp", "--model-extra=x"], "opus", ["acp", "--model-extra=x", "--model", "opus"]),
     ],
 )
 def test_with_model_flag(plugin_module, args, model, expected):

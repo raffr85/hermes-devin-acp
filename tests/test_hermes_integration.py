@@ -8,10 +8,8 @@ ACP round trip through Hermes' own client against ``tests/fake_devin.py``.
 from __future__ import annotations
 
 import dataclasses
-import importlib
 import json
-import shlex
-import shutil
+import os
 import sys
 import warnings
 
@@ -20,27 +18,19 @@ import pytest
 from tests.conftest import (
     HERMES_ACP_CLIENT_ATTRIBUTES,
     HERMES_PROFILE_FIELDS,
-    PLUGIN_DIR,
 )
 from tests.fake_devin import MODEL_IDS, PICKER_IDS
 
 pytestmark = pytest.mark.usefixtures("hermes_root")
 
 
-@pytest.fixture
-def hermes_home(tmp_path, monkeypatch):
-    home = tmp_path / "hermes-home"
-    shutil.copytree(PLUGIN_DIR, home / "plugins" / "model-providers" / "devin-acp")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.delenv("HERMES_PROFILE", raising=False)
-    for name in [m for m in sys.modules if m == "providers" or m.startswith("providers.")]:
-        monkeypatch.delitem(sys.modules, name)
-    return home
+def _norm(path) -> str:
+    """Compare CLI paths the way the OS does.
 
-
-@pytest.fixture
-def providers(hermes_home):
-    return importlib.import_module("providers")
+    Windows resolves case-insensitively and ``shutil.which`` echoes the PATHEXT casing
+    (``devin.CMD``) rather than the name written to disk (``devin.cmd``).
+    """
+    return os.path.normcase(str(path))
 
 
 def test_strict_stubs_match_real_hermes_classes():
@@ -53,7 +43,11 @@ def test_strict_stubs_match_real_hermes_classes():
         assert callable(getattr(ProviderProfile, hook))
     for name in HERMES_ACP_CLIENT_ATTRIBUTES:
         assert hasattr(ACPClient, name), name
-    assert callable(ACPClient._run_prompt)
+    # The plugin drives these directly: the stateless path uses ``_run_prompt``; the resident
+    # transport (ACP-02) calls the others, so a rename upstream has to fail here, not at runtime.
+    for hook in ("_run_prompt", "_session", "_spawn", "_handle_server_message",
+                 "_request_error", "early_exit_error", "_terminate_process", "_release_process", "close"):
+        assert callable(getattr(ACPClient, hook)), hook
 
 
 def test_plugin_is_discovered_and_registered(providers):
@@ -69,7 +63,11 @@ def test_plugin_is_discovered_and_registered(providers):
 def test_sign_in_hint_is_the_devin_login(providers, fake_devin):
     from agent.turn_failure_copy import oauth_relogin_command
 
-    assert oauth_relogin_command("devin-acp") == shlex.join([str(fake_devin.path), "auth", "login"])
+    hint = oauth_relogin_command("devin-acp")
+    # Hermes renders POSIX quoting on POSIX and ``subprocess.list2cmdline`` on Windows, so
+    # compare the parts rather than the quoting: the resolved CLI plus the declared login args.
+    assert _norm(hint).startswith(_norm(fake_devin.path))
+    assert hint.endswith("auth login")
 
 
 def test_external_process_resolvers_see_the_plugin(providers, fake_devin):
@@ -80,11 +78,11 @@ def test_external_process_resolvers_see_the_plugin(providers, fake_devin):
 
     status = get_external_process_provider_status("devin-acp")
     assert status["configured"] is True
-    assert status["resolved_command"] == str(fake_devin.path)
+    assert _norm(status["resolved_command"]) == _norm(fake_devin.path)
     assert status["args"] == ["acp"]
 
     creds = resolve_external_process_provider_credentials("devin-acp")
-    assert creds["command"] == str(fake_devin.path)
+    assert _norm(creds["command"]) == _norm(fake_devin.path)
     assert creds["base_url"] == "acp://devin"
 
 
@@ -97,7 +95,7 @@ def test_setup_status_and_catalog_against_cli(providers, fake_devin, monkeypatch
     status = profile.setup_status()
     assert status["available"] is True
     assert status["logged_in"] is False
-    assert status["login_command"] == [str(fake_devin.path), "auth", "login"]
+    assert [_norm(part) for part in status["login_command"]] == [_norm(fake_devin.path), "auth", "login"]
     assert profile.discover_models() is None
 
     monkeypatch.setenv("FAKE_DEVIN_LOGGED_IN", "1")
@@ -155,6 +153,47 @@ def _client(profile, creds, tmp_path, **overrides):
     kwargs = {"api_key": creds["api_key"], "base_url": creds["base_url"], "command": creds["command"],
               "args": creds["args"], "acp_cwd": str(tmp_path)}
     return profile.create_client(**{**kwargs, **overrides})
+
+
+def test_explicit_model_arg_is_not_duplicated_at_spawn(providers, fake_devin, tmp_path, monkeypatch):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    monkeypatch.setenv("HERMES_DEVIN_ACP_ARGS", "acp --model=swe-2-1-high")
+    profile = providers.get_provider_profile("devin-acp")
+    client = _client(profile, resolve_external_process_provider_credentials("devin-acp"), tmp_path)
+    client.chat.completions.create(model="swe-2-1-medium", messages=[{"role": "user", "content": "ping"}], timeout=60)
+    events = [json.loads(line) for line in fake_devin.log.read_text().splitlines()]
+    assert [event["argv"] for event in events if "argv" in event] == [["acp", "--model=swe-2-1-high"]]
+
+
+@pytest.mark.parametrize("kind", ["image_url", "input_image", "image"])
+def test_image_input_is_not_silently_discarded(providers, fake_devin, tmp_path, kind):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    profile = providers.get_provider_profile("devin-acp")
+    client = _client(profile, resolve_external_process_provider_credentials("devin-acp"), tmp_path)
+    image = {"type": kind, "image_url": {"url": "data:image/png;base64,AA=="}}
+    text = {"type": "text", "text": "What color?"}
+    for content in ([text, image], [image], image):
+        messages = [{"role": "user", "content": content}]
+        result = client.chat.completions.create(model="swe-1-6-fast", messages=messages)
+        notice = result.choices[0].message.content
+        assert "text-only" in notice and "not sent" in notice and "base64" not in notice
+    # Hermes can merge adjacent user turns after an exception. A local notice
+    # must complete the turn so a text-only follow-up can reach the model.
+    history = [
+        {"role": "user", "content": [text, image]},
+        {"role": "assistant", "content": notice},
+        {"role": "user", "content": [{"type": "text", "text": "New question"}]},
+    ]
+    response = client.chat.completions.create(model="swe-1-6-fast", messages=history)
+    assert history[0]["content"][1] == image
+    assert response.choices[0].message.content == "pong from swe-1-6-fast"
+    events = [json.loads(line) for line in fake_devin.log.read_text().splitlines()]
+    prompts = [event["prompt"] for event in events if "prompt" in event]
+    assert len(prompts) == 1
+    assert "New question" in prompts[0] and "[image omitted]" in prompts[0]
+    assert "base64" not in prompts[0]
 
 
 def test_loading_and_using_the_plugin_emits_no_deprecation_warning(providers, fake_devin, tmp_path, monkeypatch):
