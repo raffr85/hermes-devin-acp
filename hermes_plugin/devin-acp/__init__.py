@@ -238,7 +238,9 @@ def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
 def with_model_flag(args: list[str], model: str) -> list[str]:
     """``devin acp --model <id>`` binds every session the child opens to the selected model."""
     model = (model or "").strip()
-    if not model or model == PROVIDER_ID or "--model" in args or "--cloud" in args:
+    if not model or model == PROVIDER_ID or any(
+        arg in ("--model", "--cloud") or arg.startswith("--model=") for arg in args
+    ):
         return list(args)
     return [*args, "--model", model]
 

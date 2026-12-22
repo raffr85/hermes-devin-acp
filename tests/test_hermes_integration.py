@@ -157,6 +157,17 @@ def _client(profile, creds, tmp_path, **overrides):
     return profile.create_client(**{**kwargs, **overrides})
 
 
+def test_explicit_model_arg_is_not_duplicated_at_spawn(providers, fake_devin, tmp_path, monkeypatch):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    monkeypatch.setenv("HERMES_DEVIN_ACP_ARGS", "acp --model=swe-2-1-high")
+    profile = providers.get_provider_profile("devin-acp")
+    client = _client(profile, resolve_external_process_provider_credentials("devin-acp"), tmp_path)
+    client.chat.completions.create(model="swe-2-1-medium", messages=[{"role": "user", "content": "ping"}], timeout=60)
+    events = [json.loads(line) for line in fake_devin.log.read_text().splitlines()]
+    assert [event["argv"] for event in events if "argv" in event] == [["acp", "--model=swe-2-1-high"]]
+
+
 def test_loading_and_using_the_plugin_emits_no_deprecation_warning(providers, fake_devin, tmp_path, monkeypatch):
     from hermes_cli.auth import resolve_external_process_provider_credentials
 

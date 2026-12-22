@@ -125,7 +125,9 @@ def test_parse_auth_status_uses_output_not_exit_code(plugin_module, output, retu
         (["acp"], "", ["acp"]),
         (["acp"], "devin-acp", ["acp"]),
         (["acp", "--model", "gpt"], "opus", ["acp", "--model", "gpt"]),
+        (["acp", "--model=opus"], "swe-2-1", ["acp", "--model=opus"]),
         (["acp", "--cloud"], "opus", ["acp", "--cloud"]),
+        (["acp", "--model-extra=x"], "opus", ["acp", "--model-extra=x", "--model", "opus"]),
     ],
 )
 def test_with_model_flag(plugin_module, args, model, expected):
