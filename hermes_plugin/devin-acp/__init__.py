@@ -243,8 +243,33 @@ def with_model_flag(args: list[str], model: str) -> list[str]:
     return [*args, "--model", model]
 
 
+def _text_only_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Mark historical images; None means the current turn needs an image."""
+    result = list(messages)
+    latest_user = True
+    for index in reversed(range(len(result))):
+        message = result[index]
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        parts = content if isinstance(content, list) else [content]
+        rendered = []
+        for part in parts:
+            if isinstance(part, dict) and part.get("type") in ("image_url", "image", "input_image"):
+                if latest_user:
+                    return None
+                rendered.append("[image omitted]")
+            else:
+                rendered.append(part)
+        if rendered != parts:
+            result[index] = {**message, "content": rendered}
+        latest_user = False
+    return result
+
+
 class _RequestState(threading.local):
     model: str = ""
+    image_notice: bool = False
 
 
 _client_class: type | None = None
@@ -290,6 +315,16 @@ def client_class() -> type:
         def _acp_args(self, value: list[str]) -> None:
             self._base_acp_args = list(value)
 
+        def _create_chat_completion(self, *, messages: list[dict[str, Any]] | None = None, **kwargs: Any) -> Any:
+            prepared = _text_only_messages(messages or [])
+            # An exception leaves adjacent user turns that Hermes can merge,
+            # including the old image. Finish with a clearly local notice instead.
+            self._request_state.image_notice = prepared is None
+            try:
+                return super()._create_chat_completion(messages=prepared or [], **kwargs)
+            finally:
+                self._request_state.image_notice = False
+
         def _run_prompt(
             self,
             prompt_text: str,
@@ -298,6 +333,12 @@ def client_class() -> type:
             model: str | None = None,
             **kwargs: Any,
         ) -> tuple[str, str]:
+            if self._request_state.image_notice:
+                notice = (
+                    "[Devin ACP plugin] Request not sent: this bridge is text-only. "
+                    "Switch to a vision provider or describe the image in text."
+                )
+                return notice, ""
             self._request_state.model = str(model or "").strip()
             try:
                 return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
