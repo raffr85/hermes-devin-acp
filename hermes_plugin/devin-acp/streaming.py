@@ -19,7 +19,7 @@ def stream_completion(
     model: str | None = None,
     timeout: Any = None,
     tool_choice: Any = None,
-    **_: Any,
+    **kwargs: Any,
 ) -> Any:
     """Yield ``session/update`` chunks as they arrive, then one final chunk with the tool calls.
 
@@ -31,10 +31,7 @@ def stream_completion(
     """
     from types import SimpleNamespace
 
-    from agent.acp_client import _effective_timeout, _format_messages_as_prompt
-    from agent.acp_openai_bridge import extract_tool_calls_from_text
-
-    prompt_text = _format_messages_as_prompt(messages, model=model, tools=tools, tool_choice=tool_choice)
+    kwargs.pop("stream", None)
     events: queue.Queue = queue.Queue()
     timings: dict[str, float] = {}
     started = time.monotonic()
@@ -53,19 +50,19 @@ def stream_completion(
 
     def worker() -> None:
         state = self._request_state
-        state.messages, state.tools = messages, tools
-        state.tool_choice, state.conversation = tool_choice, conversation
         state.cancelled, state.on_update = cancelled, sink
         try:
-            seconds = _effective_timeout(timeout)
-            if getattr(self, "_timeout_cap", None) is not None:
-                seconds = min(seconds, self._timeout_cap)
-            text, reasoning = self._run_prompt(
-                prompt_text,
-                timeout_seconds=seconds,
+            completion = self._create_chat_completion(
+                messages=messages,
+                tools=tools,
                 model=model,
+                timeout=timeout,
+                tool_choice=tool_choice,
+                session_id=conversation,
+                stream=False,
+                **kwargs,
             )
-            events.put(("done", text, reasoning))
+            events.put(("done", completion.choices[0].message))
         except BaseException as exc:  # noqa: BLE001 - handed to the stream consumer
             events.put(("error", exc))
         finally:
@@ -121,10 +118,15 @@ def stream_completion(
                 raise item[1]
             else:
                 timings["completed"] = time.monotonic() - started
-                parsed, cleaned = extract_tool_calls_from_text(item[1])
+                parsed = item[1].tool_calls or []
+                cleaned = item[1].content or ""
                 if pending:
                     # Preserve literal JSON and spaces. Never replay a parsed tool block.
-                    remainder = item[1][len(emitted):] if not parsed else cleaned.removeprefix(emitted.strip())
+                    remainder = (
+                        cleaned.removeprefix(emitted.lstrip())
+                        if not parsed
+                        else cleaned.removeprefix(emitted.strip())
+                    )
                     if remainder:
                         delta = SimpleNamespace(
                             role=None,

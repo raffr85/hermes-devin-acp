@@ -36,7 +36,6 @@ from .sessions import (
     SessionRecord,
     _sessions,
     _state_is_unknown,
-    _tool_calls_in,
     messages_fingerprint,
     render_delta,
     system_fingerprint,
@@ -323,6 +322,7 @@ def _text_only_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] 
 class _RequestState(threading.local):
     model: str = ""
     image_notice: bool = False
+    pending: tuple | None = None
     conversation: str = ""
     tool_choice: Any = None
     connection: Any = None
@@ -467,7 +467,15 @@ def client_class() -> type:
             try:
                 if not state.image_notice and kwargs.get("stream") and resident_enabled():
                     return stream_completion(self, messages=state.messages, tools=tools, **kwargs)
-                return super()._create_chat_completion(messages=state.messages, tools=tools, **kwargs)
+                completion = super()._create_chat_completion(messages=state.messages, tools=tools, **kwargs)
+                if state.pending is not None:
+                    # Hermes has now parsed the response, including any generated tool IDs.
+                    record, history, continued = state.pending
+                    reply = completion.choices[0].message
+                    calls = tuple((c.id, c.function.name, c.function.arguments) for c in reply.tool_calls or ())
+                    _sessions.complete(record, messages=history, response=reply.content or "",
+                                       tool_calls=calls, continued=continued)
+                return completion
             finally:
                 state.__dict__.clear()
 
@@ -508,10 +516,7 @@ def client_class() -> type:
                     _sessions.fail(record, f"prompt_failed:{type(exc).__name__}")
                     self._recover(connection, exc, record.session_id)
                     raise
-                # Only a completed answer may advance what the session is considered to hold.
-                _sessions.complete(
-                    record, messages=messages, response=text, tool_calls=_tool_calls_in(text),
-                )
+                self._request_state.pending = (record, messages, True)
                 return text, reasoning
 
             try:
@@ -522,12 +527,13 @@ def client_class() -> type:
                 self._recover(connection, exc, self._request_state.created_session)
                 raise
             if session_id := self._request_state.created_session:
-                _sessions.register(
+                record = _sessions.register(
                     key=connection.key, conversation=self._request_state.conversation, session_id=session_id, model=model_id,
                     tools_fingerprint=tools_fp, cwd=self._acp_cwd, generation=connection.generation,
-                    messages=messages, response=text, tool_calls=_tool_calls_in(text),
+                    messages=messages, response="", pending=True,
                     system_fingerprint=system_fp,
                 )
+                self._request_state.pending = (record, messages, False)
             return text, reasoning
 
         def _recover(self, connection: Any, exc: BaseException, session_id: str = "") -> None:

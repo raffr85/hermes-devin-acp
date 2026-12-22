@@ -231,14 +231,6 @@ def _state_is_unknown(exc: BaseException) -> bool:
     return False
 
 
-def _tool_calls_in(response_text: str) -> tuple[tuple[str, str, str], ...]:
-    """``(id, name, arguments)`` of the tool calls a raw ACP response asked for."""
-    from agent.acp_openai_bridge import extract_tool_calls_from_text
-
-    calls, _cleaned = extract_tool_calls_from_text(response_text or "")
-    return tuple((str(call.id), str(call.function.name), str(call.function.arguments)) for call in calls)
-
-
 class SessionRegistry:
     """The ACP sessions one resident process may continue, and the reasons they are dropped."""
 
@@ -294,6 +286,7 @@ class SessionRegistry:
         tool_calls: tuple[tuple[str, str, str], ...] = (),
         system_fingerprint: tuple[str, ...] = (),
         conversation: str = "",
+        pending: bool = False,
     ) -> SessionRecord:
         """Remember a freshly opened session together with the history it was given."""
         record = SessionRecord(
@@ -307,7 +300,7 @@ class SessionRegistry:
             last_response=response,
             last_tool_calls=tool_calls,
             system_fingerprint=system_fingerprint,
-            state="ready",
+            state="in-flight" if pending else "ready",
         )
         with self._lock:
             records = [
@@ -327,10 +320,12 @@ class SessionRegistry:
         messages: tuple[tuple[str, str, tuple, str], ...],
         response: str,
         tool_calls: tuple[tuple[str, str, str], ...] = (),
+        continued: bool,
     ) -> None:
-        """A continued turn finished cleanly: the session now covers ``messages`` and this reply."""
+        """Publish a session only once Hermes has produced a complete reply."""
         with self._lock:
-            record.continuations += 1
+            if continued:
+                record.continuations += 1
             record.sent_history = messages
             record.last_response = response
             record.last_tool_calls = tool_calls
