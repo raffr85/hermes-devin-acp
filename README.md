@@ -80,8 +80,9 @@ export HERMES_DEVIN_ACP_COMMAND=/absolute/path/to/devin   # or DEVIN_CLI_PATH
 export HERMES_DEVIN_ACP_ARGS='acp --cloud'                 # shell-split; default: acp
 ```
 
-`--model` is only appended when the arguments do not already carry `--model`
-or `--cloud`. Set `HERMES_HOME` if Hermes uses a non-default data directory and
+The plugin appends `--model` only if the arguments contain none of
+`--model <id>`, `--model=<id>`, or `--cloud`.
+Set `HERMES_HOME` if Hermes uses a non-default data directory and
 `HERMES_AGENT_ROOT` if the Hermes checkout is not at `$HERMES_HOME/hermes-agent`.
 To install a specific provider release through the remote installer, set
 `HERMES_DEVIN_ACP_VERSION`, for example `v0.3.2`.
