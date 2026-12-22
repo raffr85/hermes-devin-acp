@@ -1,7 +1,24 @@
 name: hermes-devin-acp
 kind: model-provider
-version: 0.3.2
+version: 0.3.3
 description: Use a Devin subscription as a Hermes model provider via ACP
 author: Rafael Affonso and contributors
 license: MIT
 requires_hermes: ">=0.23.2"
+config_schema:
+  permission_mode:
+    type: string
+    default: normal
+    choices: [normal, accept-edits, smart, dangerous, autonomous]
+    label: Devin permission mode
+    description: >-
+      Normal inherits the installed CLI defaults. Check devin --help before enabling
+      unattended actions. Dangerous allows all tools without confirmation.
+      HERMES_DEVIN_ACP_PERMISSION_MODE overrides this setting.
+  auto_approve_permissions:
+    type: string
+    default: ""
+    label: ACP tool kinds to approve once per request
+    description: >-
+      Comma-separated read, edit, execute. Applies across conversations in this profile.
+      Empty cancels every request. Requires an explicit kind and an allow_once option.

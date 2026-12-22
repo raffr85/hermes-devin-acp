@@ -25,7 +25,21 @@ jobs:
       - run: python -m pip install pytest ruff
       - run: ruff check .
       - run: pytest -q
-      - run: bash -n install.sh uninstall.sh
+      - run: bash -n install.sh && bash -n uninstall.sh
+
+  windows-test:
+    # Gate A: the fake CLI is resolved through PATH, and `shutil.which` on Windows only
+    # accepts PATHEXT extensions. The POSIX-only matrix never saw the extension-less shim
+    # fall through to a real, authenticated `devin.EXE`.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest ruff
+      - run: ruff check .
+      - run: pytest -q
 
   hermes-integration:
     # Loads the plugin through a real Hermes Agent checkout: the pinned release is the
@@ -33,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        hermes-ref: [v0.23.2, main]
+        hermes-ref: [v0.23.2, v1.0.7, main]
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.hermes-ref == 'main' }}
     steps:
@@ -47,7 +61,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install pytest "openai==2.24.0" "ruamel.yaml==0.18.17" pyyaml requests
-      - run: pytest -q tests/test_hermes_integration.py
+      - run: python -m pytest -q tests
         env:
           HERMES_AGENT_ROOT: ${{ github.workspace }}/hermes-agent
           HERMES_DEVIN_ACP_REQUIRE_HERMES: '1'
@@ -57,9 +71,29 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/tests/fake_devin.py" "$RUNNER_TEMP/bin/devin"
           HERMES_HOME="$RUNNER_TEMP/hermes-home" HERMES_AGENT_ROOT="$GITHUB_WORKSPACE/hermes-agent" \
             PATH="$RUNNER_TEMP/bin:$PATH" bash install.sh
-          test -f "$RUNNER_TEMP/hermes-home/plugins/model-providers/devin-acp/__init__.py"
+          diff -r -x __pycache__ hermes_plugin/devin-acp "$RUNNER_TEMP/hermes-home/plugins/model-providers/devin-acp"
           HERMES_HOME="$RUNNER_TEMP/hermes-home" bash uninstall.sh
           test ! -e "$RUNNER_TEMP/hermes-home/plugins/model-providers/devin-acp"
+
+  hermes-integration-windows:
+    # Same contract checks on Windows: PATH resolution, process spawn, pipes and the resident
+    # transport all behave differently there, and this epic targets Windows first.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: NousResearch/hermes-agent
+          ref: v0.23.2
+          path: hermes-agent
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest "openai==2.24.0" "ruamel.yaml==0.18.17" pyyaml requests
+      - run: python -m pytest -q tests
+        env:
+          HERMES_AGENT_ROOT: ${{ github.workspace }}/hermes-agent
+          HERMES_DEVIN_ACP_REQUIRE_HERMES: '1'
 
   shellcheck:
     runs-on: ubuntu-latest

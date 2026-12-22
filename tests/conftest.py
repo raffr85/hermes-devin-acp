@@ -13,9 +13,11 @@ Two ways to load the plugin:
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import os
 import shlex
+import shutil
 import sys
 import types
 from pathlib import Path
@@ -76,6 +78,7 @@ HERMES_ACP_CLIENT_ATTRIBUTES = (
     "missing_command_hint",
     "auth_required_hint",
     "unsupported_transport_hint",
+    "close",
 )
 
 
@@ -184,7 +187,9 @@ def plugin_module(monkeypatch):
     module = load_plugin()
     module.registered_profiles = registered
     yield module
-    sys.modules.pop("devin_acp_under_test", None)
+    for name in list(sys.modules):
+        if name == "devin_acp_under_test" or name.startswith("devin_acp_under_test."):
+            sys.modules.pop(name, None)
 
 
 def find_hermes_root() -> Path | None:
@@ -213,14 +218,74 @@ def hermes_root() -> Path:
 
 
 @pytest.fixture
+def hermes_home(tmp_path, monkeypatch):
+    """A throwaway HERMES_HOME holding this plugin, so Hermes' own discovery finds it."""
+    home = tmp_path / "hermes-home"
+    shutil.copytree(PLUGIN_DIR, home / "plugins" / "model-providers" / "devin-acp")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_PROFILE", raising=False)
+    for name in [m for m in sys.modules if m == "providers" or m.startswith("providers.")]:
+        monkeypatch.delitem(sys.modules, name)
+    return home
+
+
+@pytest.fixture
+def providers(hermes_home):
+    """Hermes' provider registry, loaded from ``hermes_home``."""
+    return importlib.import_module("providers")
+
+
+@pytest.fixture
+def devin(providers, fake_devin, tmp_path, monkeypatch):
+    """Client factory over the fake CLI; the resident transport is on unless a test says otherwise."""
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    monkeypatch.setenv("HERMES_DEVIN_ACP_RESIDENT", "1")
+    profile = providers.get_provider_profile("devin-acp")
+    creds = resolve_external_process_provider_credentials("devin-acp")
+    clients: list = []
+
+    def build(**overrides):
+        kwargs = {
+            "api_key": creds["api_key"], "base_url": creds["base_url"],
+            "command": creds["command"], "args": creds["args"], "acp_cwd": str(tmp_path),
+        }
+        kwargs.update(overrides)
+        client = profile.create_client(**kwargs)
+        clients.append(client)
+        return client
+
+    yield build
+    # Module-level residency outlives a test's client, so tear every process down explicitly.
+    sys.modules[type(profile).__module__].close_residents()
+    for client in clients:
+        client.close()
+
+
+def _write_cli_launcher(bin_dir: Path) -> Path:
+    """Write a ``devin`` launcher this OS resolves through PATH.
+
+    POSIX uses a bash shim. Windows never resolves an extension-less file — ``shutil.which``
+    walks PATHEXT — so the tests would silently pick up a real ``devin.EXE``; Windows gets a
+    ``.cmd`` that forwards to the same Python stand-in. Both pass ``sys.argv`` through unchanged.
+    """
+    if os.name == "nt":
+        launcher = bin_dir / "devin.cmd"
+        launcher.write_text(f'@echo off\r\n"{sys.executable}" "{FAKE_DEVIN}" %*\r\n', newline="\r\n")
+    else:
+        launcher = bin_dir / "devin"
+        launcher.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{FAKE_DEVIN}" "$@"\n')
+        launcher.chmod(0o755)
+    return launcher
+
+
+@pytest.fixture
 def fake_devin(tmp_path, monkeypatch):
     """A ``devin`` stand-in on PATH speaking the CLI subset the plugin uses, incl. ACP."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "fake-devin.log"
-    script = bin_dir / "devin"
-    script.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "{FAKE_DEVIN}" "$@"\n')
-    script.chmod(0o755)
+    script = _write_cli_launcher(bin_dir)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setenv("FAKE_DEVIN_LOG", str(log))
     monkeypatch.setenv("FAKE_DEVIN_LOGGED_IN", "1")
