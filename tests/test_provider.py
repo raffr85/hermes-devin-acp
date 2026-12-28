@@ -221,7 +221,7 @@ def test_setup_status_detects_logged_in(plugin_module, monkeypatch):
     status = plugin_module.devin_acp.setup_status()
     assert status["available"] is True
     assert status["logged_in"] is True
-    assert status["plan"] == "Devin subscription"
+    assert status["plan"] == "Devin CLI"
 
 
 def test_setup_status_reports_timeout_as_unavailable(plugin_module, monkeypatch):
@@ -291,18 +291,18 @@ def test_create_client_builds_on_hermes_acp_client_and_binds_model_per_request(p
     client._run_prompt("hi", timeout_seconds=1, model=None)
     client._run_prompt("hi", timeout_seconds=1, model="devin-acp")
     assert client.spawned_args == [
-        ["/opt/devin", "acp", "--agent-type", "x", "--model", "opus"],
-        ["/opt/devin", "acp", "--agent-type", "x"],
-        ["/opt/devin", "acp", "--agent-type", "x"],
+        ["/opt/devin", "--permission-mode", "normal", "acp", "--agent-type", "x", "--model", "opus"],
+        ["/opt/devin", "--permission-mode", "normal", "acp", "--agent-type", "x"],
+        ["/opt/devin", "--permission-mode", "normal", "acp", "--agent-type", "x"],
     ]
-    assert client._acp_args == ["acp", "--agent-type", "x"]
+    assert client._acp_args == ["--permission-mode", "normal", "acp", "--agent-type", "x"]
 
 
 def test_create_client_defaults_to_devin_launch_and_placeholders(plugin_module):
     client = plugin_module.devin_acp.create_client()
     assert (client.api_key, client.base_url) == ("devin-acp", "acp://devin")
     client._run_prompt("hi", timeout_seconds=1, model="opus")
-    assert client.spawned_args == [["devin", "acp", "--model", "opus"]]
+    assert client.spawned_args == [["devin", "--permission-mode", "normal", "acp", "--model", "opus"]]
 
 
 def test_create_client_honors_launch_overrides(plugin_module, monkeypatch):
@@ -310,11 +310,13 @@ def test_create_client_honors_launch_overrides(plugin_module, monkeypatch):
     monkeypatch.setenv("HERMES_DEVIN_ACP_ARGS", "acp --agent-type 'my agent'")
     client = plugin_module.devin_acp.create_client(api_key="devin-acp", base_url="acp://devin")
     client._run_prompt("hi", timeout_seconds=1, model="opus")
-    assert client.spawned_args == [["/custom/devin", "acp", "--agent-type", "my agent", "--model", "opus"]]
+    assert client.spawned_args == [
+        ["/custom/devin", "--permission-mode", "normal", "acp", "--agent-type", "my agent", "--model", "opus"]
+    ]
     monkeypatch.setenv("HERMES_DEVIN_ACP_ARGS", "acp --cloud")
     client = plugin_module.devin_acp.create_client(api_key="devin-acp", base_url="acp://devin")
     client._run_prompt("hi", timeout_seconds=1, model="opus")
-    assert client.spawned_args == [["/custom/devin", "acp", "--cloud"]]
+    assert client.spawned_args == [["/custom/devin", "--permission-mode", "normal", "acp", "--cloud"]]
 
 
 def test_client_passes_reasoning_effort_through_to_hermes(plugin_module):
@@ -322,7 +324,7 @@ def test_client_passes_reasoning_effort_through_to_hermes(plugin_module):
     client._run_prompt("hi", timeout_seconds=1, model="opus", reasoning_effort="high")
     client._run_prompt("hi", timeout_seconds=1, model="opus")
     assert client.reasoning_efforts == ["high", None]
-    assert client.spawned_args == [["devin", "acp", "--model", "opus"]] * 2
+    assert client.spawned_args == [["devin", "--permission-mode", "normal", "acp", "--model", "opus"]] * 2
 
 
 def test_off_catalog_model_keeps_the_base_hook_result(plugin_module, monkeypatch):

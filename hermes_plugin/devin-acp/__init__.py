@@ -1,4 +1,4 @@
-"""Devin subscription provider for Hermes Agent via ACP.
+"""Devin CLI provider for Hermes Agent via ACP.
 
 Hermes launches ``devin acp`` over stdio through the upstream
 ``external_process`` provider contract (``process_command``/``process_args`` on
@@ -22,7 +22,13 @@ from typing import Any
 from providers import register_provider
 from providers.base import ProviderProfile
 
-from .permissions import auto_approve_kinds, permission_reply, with_permission_mode
+from .permissions import (
+    LaunchPolicy,
+    ProfileScope,
+    launch_policy,
+    profile_key,
+    without_permission_flags,
+)
 from .resident import ResidentACPConnection as ResidentACPConnection
 from .resident import (
     close_residents,
@@ -82,6 +88,7 @@ def run_cli(
     timeout: float = CLI_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[str] | None:
     """Run ``devin <args>``; ``None`` when the CLI is missing or does not finish in time."""
+    profile_key()  # Hosted activities cannot use local CLI credentials, including discovery.
     command = shutil.which(resolve_command())
     if not command:
         return None
@@ -215,6 +222,7 @@ class ModelFamily:
 
 @dataclass(frozen=True)
 class ModelCatalog:
+    profile: ProfileScope | None
     command: str
     fetched_at: float
     families: dict[str, ModelFamily]
@@ -275,7 +283,7 @@ def group_model_variants(rows: list[dict[str, str]]) -> dict[str, ModelFamily]:
     return families
 
 
-def explicit_model(args: list[str]) -> str:
+def explicit_model(args: tuple[str, ...]) -> str:
     """Apply the CLI override to both spawn and ACP session selection."""
     for index, arg in enumerate(args):
         if arg == "--model" and index + 1 < len(args):
@@ -320,6 +328,7 @@ def _text_only_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] 
 
 
 class _RequestState(threading.local):
+    policy: LaunchPolicy | None = None
     model: str = ""
     image_notice: bool = False
     pending: tuple | None = None
@@ -366,6 +375,7 @@ def client_class() -> type:
 
         def __init__(self, **kwargs: Any):
             self._request_state = _RequestState()
+            self._resident_owner = object()
             self._close_epoch = 0
             super().__init__(**kwargs)
 
@@ -375,15 +385,13 @@ def client_class() -> type:
 
         @property
         def _acp_args(self) -> list[str]:
-            # Permission mode is a global CLI option, so it goes before the subcommand; the model is
-            # a subcommand option and stays after it. Both are resolved per spawn, so a settings
-            # change applies to the next client without a restart.
-            base = with_permission_mode(self._base_acp_args)
-            return with_model_flag(base, self._request_state.model)
+            state = self._request_state
+            policy = state.policy or launch_policy()
+            return with_model_flag(policy.apply(self._base_acp_args), state.model)
 
         @_acp_args.setter
         def _acp_args(self, value: list[str]) -> None:
-            self._base_acp_args = list(value)
+            self._base_acp_args = without_permission_flags(value)
 
         def _run_prompt(
             self,
@@ -403,7 +411,8 @@ def client_class() -> type:
             self._request_state.model = str(model or "").strip()
             self._request_state.created_session = ""
             try:
-                if not resident_enabled():
+                self._request_state.policy = launch_policy()
+                if not resident_enabled() or self._request_state.policy.profile is None:
                     return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
                 deadline = time.monotonic() + timeout_seconds
                 with resident_turn(self, deadline) as connection:
@@ -421,33 +430,7 @@ def client_class() -> type:
             finally:
                 self._request_state.model = ""
                 self._request_state.connection = None
-
-        def _handle_server_message(
-            self,
-            msg: dict[str, Any],
-            *,
-            process: Any,
-            cwd: str,
-            text_parts: list[str] | None,
-            reasoning_parts: list[str] | None,
-            allow_file_requests: bool = True,
-        ) -> bool:
-            """Answer ``session/request_permission`` when the user opted in; otherwise defer.
-
-            Deferring means Hermes' own client answers ``cancelled`` — the behaviour every existing
-            user has. Approval is decided per request from the current setting, never remembered
-            here, so nothing carries into another session, conversation, model or workspace.
-            """
-            if allow_file_requests and msg.get("method") == "session/request_permission" and msg.get("id") is not None:
-                reply = permission_reply(msg, allow=auto_approve_kinds())
-                if reply is not None and process.stdin is not None:
-                    process.stdin.write(json.dumps(reply) + "\n")
-                    process.stdin.flush()
-                    return True
-            return super()._handle_server_message(
-                msg, process=process, cwd=cwd, text_parts=text_parts,
-                reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
-            )
+                self._request_state.policy = None
 
         def _create_chat_completion(self, *, messages: Any = None, tools: Any = None, **kwargs: Any) -> Any:
             """Remember the history and tool schemas: they decide whether a session may continue.
@@ -465,7 +448,10 @@ def client_class() -> type:
             state.conversation = identity if isinstance(identity, str) and identity.strip() else ""
             kwargs["model"] = explicit_model(self._base_acp_args) or kwargs.get("model")
             try:
-                if not state.image_notice and kwargs.get("stream") and resident_enabled():
+                if (
+                    not state.image_notice and kwargs.get("stream")
+                    and resident_enabled() and profile_key() is not None
+                ):
                     return stream_completion(self, messages=state.messages, tools=tools, **kwargs)
                 completion = super()._create_chat_completion(messages=state.messages, tools=tools, **kwargs)
                 if state.pending is not None:
@@ -621,7 +607,7 @@ def _status(*, available: bool, logged_in: bool, detail: str, login_command: lis
     return {
         "available": available,
         "logged_in": logged_in,
-        "plan": "Devin subscription" if logged_in else "",
+        "plan": "Devin CLI" if logged_in else "",
         "detail": detail,
         "login_command": login_command,
     }
@@ -649,13 +635,16 @@ class DevinACPProfile(ProviderProfile):
             return base
         if _EFFORT_SUFFIX.search(model.partition("-sidekick-")[0]):
             return {}, {}  # Explicit variant UIDs retain their original effort.
-        command = resolve_command()
+        scope, command = profile_key(), resolve_command()
         catalog = self._catalog
-        if catalog is None or catalog.command != command or time.monotonic() - catalog.fetched_at >= CATALOG_TTL_SECONDS:
-            self.discover_models()
-            catalog = self._catalog
+        if (
+            scope is None or catalog is None or catalog.profile != scope or catalog.command != command
+            or time.monotonic() - catalog.fetched_at >= CATALOG_TTL_SECONDS
+        ):
+            # Use this lookup's result even if another profile refreshes the cache concurrently.
+            catalog = self._refresh_catalog(scope, command)
         family = None
-        if catalog and catalog.command == command:
+        if catalog.families:
             family = catalog.families.get(model)
             if family is None and "." in model:
                 candidate = catalog.families.get(model.replace(".", "-"))
@@ -700,14 +689,17 @@ class DevinACPProfile(ProviderProfile):
             return None
         return parse_models_text(plain.stdout) or None
 
+    def _refresh_catalog(self, scope: ProfileScope | None, command: str) -> ModelCatalog:
+        families = group_model_variants(self._fetch_model_rows() or [])
+        catalog = ModelCatalog(scope, command, time.monotonic(), families)
+        if scope is not None:
+            self._catalog = catalog
+        return catalog
+
     def discover_models(self, **kwargs: Any) -> list[dict[str, Any]] | None:
-        command = resolve_command()
-        rows = self._fetch_model_rows()
-        if not rows:
-            self._catalog = ModelCatalog(command, time.monotonic(), {})
+        families = self._refresh_catalog(profile_key(), resolve_command()).families
+        if not families:
             return None
-        families = group_model_variants(rows)
-        self._catalog = ModelCatalog(command, time.monotonic(), families)
         return [
             {key: family.row[key] for key in ("id", "label", "note")}
             for family in families.values()
@@ -727,8 +719,8 @@ class DevinACPProfile(ProviderProfile):
 devin_acp = DevinACPProfile(
     name=PROVIDER_ID,
     aliases=("devin", "devin-subscription"),
-    display_name="Devin Subscription",
-    description="Devin CLI models using your authenticated subscription",
+    display_name="Devin ACP",
+    description="Connect the Devin CLI to Hermes over ACP stdio",
     signup_url="https://app.devin.ai/",
     api_mode="chat_completions",
     env_vars=(),

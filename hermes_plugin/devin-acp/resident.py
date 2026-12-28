@@ -5,7 +5,6 @@ from __future__ import annotations
 import atexit
 import collections
 import contextlib
-import hashlib
 import itertools
 import json
 import os
@@ -15,6 +14,7 @@ import threading
 import time
 from typing import Any
 
+from .permissions import launch_policy
 from .sessions import _sessions
 
 RESIDENT_ENV_VAR = "HERMES_DEVIN_ACP_RESIDENT"
@@ -32,7 +32,6 @@ INITIALIZE_PARAMS: dict[str, Any] = {
     "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},
     "clientInfo": {"name": "hermes-agent", "title": "Hermes Agent", "version": "0.0.0"},
 }
-_AUTH_ENV_NAMES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME")
 
 
 def resident_enabled() -> bool:
@@ -58,18 +57,11 @@ def max_processes() -> int:
     return max(1, int(_env_number(MAX_PROCESSES_ENV_VAR, DEFAULT_MAX_PROCESSES)))
 
 
-def _auth_fingerprint() -> bytes:
-    """The environment that decides which Devin account a child authenticates as."""
-    scope = tuple((name, os.environ.get(name, "")) for name in _AUTH_ENV_NAMES) + tuple(
-        sorted((key, value) for key, value in os.environ.items() if key.startswith("DEVIN"))
-    )
-    return hashlib.sha256(json.dumps(scope).encode()).digest()
-
-
 def resident_key(client: Any) -> tuple[Any, ...]:
-    """Everything a resident process may not share: command, spawn args (so the model), cwd, account."""
-    args = tuple(client._acp_args)
-    return (client, client._acp_command, args, client._acp_cwd, _auth_fingerprint())
+    """The client owns the fixed command and raw arguments. Never copy them into the pool key."""
+    state = client._request_state
+    policy = state.policy or launch_policy()
+    return (client._resident_owner, policy, state.model, client._acp_cwd)
 
 
 def _decode_frame(line: str) -> dict[str, Any]:
@@ -138,6 +130,17 @@ class ResidentACPConnection:
         self.reason = reason
         self.client._terminate_process(self.proc)
 
+    def _cancel_permission(self, message: dict[str, Any]) -> bool:
+        # A request in the other direction may have the same ID as our prompt.
+        # It needs Hermes' cancellation even during recovery or on a stale session.
+        if message.get("method") != "session/request_permission":
+            return False
+        self.client._handle_server_message(
+            message, process=self.proc, cwd=self.client._acp_cwd, text_parts=None,
+            reasoning_parts=None, allow_file_requests=False,
+        )
+        return True
+
     def await_cancel_ack(self, grace_seconds: float = CANCEL_GRACE_SECONDS) -> bool:
         """Wait for the agent to answer the cancelled request, so the cancel is actually delivered.
 
@@ -153,7 +156,14 @@ class ResidentACPConnection:
                 message = self._inbox.get(timeout=0.05)
             except queue.Empty:
                 continue
-            if message.get("id") == self.last_request_id:
+            try:
+                if self._cancel_permission(message):
+                    continue
+            except (OSError, ValueError):  # Closed pipe. Recovery still needs to retire the process.
+                return False
+            if "method" not in message and message.get("id") == self.last_request_id and (
+                "result" in message or "error" in message
+            ):
                 return True
         return False
 
@@ -214,6 +224,8 @@ class ResidentACPConnection:
             try:
                 message = self._inbox.get(timeout=0.1)
             except queue.Empty:
+                continue
+            if self._cancel_permission(message):
                 continue
             incoming = message.get("params")
             if (
@@ -328,7 +340,7 @@ def close_residents(client: Any | None = None) -> int:
     with _residents_lock:
         if client is not None:
             client._close_epoch += 1
-        doomed = [key for key in _residents if client is None or key[0] is client]
+        doomed = [key for key in _residents if client is None or key[0] is client._resident_owner]
         for key in doomed:
             _retire(key)
         _residents_lock.notify_all()

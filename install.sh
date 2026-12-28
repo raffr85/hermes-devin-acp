@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repository="raffr85/hermes-devin-acp"
-version="${HERMES_DEVIN_ACP_VERSION:-v0.3.3}"
+version="${HERMES_DEVIN_ACP_VERSION:-v0.3.4}"
 hermes_root="${HERMES_HOME:-$HOME/.hermes}"
 hermes_agent="${HERMES_AGENT_ROOT:-$hermes_root/hermes-agent}"
 plugin_parent="$hermes_root/plugins/model-providers"
@@ -64,7 +64,7 @@ mkdir -p "$plugin_parent"
 staging="$(mktemp -d "$plugin_parent/.devin-acp.XXXXXX")"
 
 local_complete=1
-if [[ "$version" != v0.3.3 ]]; then local_complete=0; fi
+if [[ "$version" != v0.3.4 ]]; then local_complete=0; fi
 for file in "${plugin_files[@]}"; do
   [[ -f "$local_source/$file" ]] || local_complete=0
 done
@@ -93,5 +93,5 @@ rm -rf -- "$plugin_target"
 mv "$staging" "$plugin_target"
 staging=""
 
-printf 'Installed Devin Subscription provider at %s\n' "$plugin_target"
-printf 'Restart Hermes and run /model, then pick "Devin Subscription".\n'
+printf 'Installed Devin ACP provider at %s\n' "$plugin_target"
+printf 'Restart Hermes and run /model, then pick "Devin ACP".\n'
