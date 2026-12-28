@@ -1,14 +1,8 @@
 # Hermes Devin ACP
 
-Use the models available to your Devin account directly from
-[Hermes Agent](https://github.com/NousResearch/hermes-agent). The provider runs
-the official Devin CLI over ACP, keeps authentication in the CLI, and appears as
-**Devin Subscription** in Hermes' `/model` picker.
-
-> [!IMPORTANT]
-> This project does not share a Devin subscription. Every user must authenticate
-> with an account they are authorized to use. Usage and charges are controlled by
-> that account's Devin plan.
+This independent community plugin connects [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+to the Devin CLI over ACP stdio. The CLI manages authentication. Use only an
+authorized account and follow its terms, usage limits and billing rules.
 
 ## Quick start
 
@@ -18,10 +12,10 @@ official Devin CLI, authenticate, and install this provider:
 ```bash
 curl -fsSL https://cli.devin.ai/install.sh | bash
 devin auth login
-curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.3/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.4/install.sh | bash
 ```
 
-Restart Hermes, run `/model`, and select **Devin Subscription**.
+Restart Hermes, run `/model`, and select **Devin ACP**.
 
 To inspect the installer before running it:
 
@@ -37,7 +31,7 @@ cd hermes-devin-acp
 - `bash` and, for the one-line install, `curl`
 - Hermes Agent >= v0.23.2 (the first release with the public ACP client
   `agent.acp_client.ACPClient` and the `login_args` provider field)
-- the official `devin` CLI in `PATH`
+- the official `devin` CLI in `PATH` with `acp` and `--permission-mode normal` support
 - an authenticated Devin account (`devin auth login`)
 
 The installer copies the plugin modules and manifest to
@@ -60,7 +54,7 @@ choose its reasoning level. For example:
 The catalog comes from `devin models list --format json` (falling back to the
 plain-text listing, then to a small built-in list), so available models vary by
 account and over time. The plugin groups thinking variants in the picker and
-passes the corresponding Devin model ID to `devin acp --model`. Explicit Devin
+passes the corresponding Devin model ID to the ACP process with `--model`. Explicit Devin
 variant IDs still work when entered directly. Selecting the bare `devin-acp`
 entry lets the CLI pick its default model.
 
@@ -88,7 +82,7 @@ unknown IDs.
 Set `HERMES_HOME` if Hermes uses a non-default data directory and
 `HERMES_AGENT_ROOT` if the Hermes checkout is not at `$HERMES_HOME/hermes-agent`.
 To install a specific provider release through the remote installer, set
-`HERMES_DEVIN_ACP_VERSION`, for example `v0.3.3`.
+`HERMES_DEVIN_ACP_VERSION`, for example `v0.3.4`.
 
 ### Keeping the CLI warm (opt-in)
 
@@ -104,7 +98,7 @@ export HERMES_DEVIN_ACP_SESSION_REUSE=1
 | Mode | Process | Session | Transcript |
 |---|---|---|---|
 | Default | New per call | New per call | Full |
-| Resident | Reused within one client and launch configuration | New per call | Full |
+| Resident | Reused within one client, Hermes profile, gateway session (when present), workspace, CLI mode and model | New per call | Full |
 | Resident with reuse | Same as resident | Up to four continuations after the first turn | Only new messages on a match |
 
 For continuation, Hermes must supply a stable session ID. Direct callers can
@@ -119,35 +113,52 @@ fresh session on the next call. The plugin never retries an uncertain prompt.
 - `HERMES_DEVIN_ACP_IDLE_TIMEOUT` defaults to 900 seconds. The next acquisition
   reaps expired idle processes. Each process retains at most four conversation
   records in plugin memory.
-- Restart Hermes after changing CLI accounts or credentials. To return to the
-  original behavior, unset both opt-in variables and restart Hermes.
+- Reuse follows the active Hermes profile. An unbound request in a multiplexed
+  gateway falls back to a fresh process in `normal` mode. Hosted contexts
+  without a local profile cannot use the local CLI. A client only uses a model
+  catalog fetched in the same profile and gateway session.
+- The plugin does not fingerprint the environment or detect a change of CLI
+  login within a profile. **Restart Hermes after changing accounts, credentials
+  or CLI configuration** so no old process or model listing remains. Direct
+  callers should close the client and refresh model discovery. To disable reuse,
+  unset both opt-in variables and restart Hermes.
 
 ### Tool permissions
 
-By default the plugin leaves the Devin CLI permission mode unchanged. The CLI
-may already be configured to run commands or edit files. Check the installed
-CLI's `devin --help` for the modes it supports.
+Hermes answers every ACP `session/request_permission` with `cancelled`.
+The plugin never selects a permission option. A cancelled permission request
+does not itself stop the entire turn. The CLI may still perform operations
+that its own settings permit without asking Hermes. Review those settings
+before using this provider with sensitive data.
 
-| Plugin setting | CLI behavior |
+The optional `permission_mode` setting controls the **CLI launch** for the
+active Hermes profile. Configure it with `hermes plugins config hermes-devin-acp`
+where supported. The catalog entry uses
+`plugins.entries.hermes-devin-acp.settings.permission_mode` in that profile's
+`config.yaml`. Provider-directory installs can use `model-providers/devin-acp`
+as the entry key. The older `devin-acp` key remains a fallback.
+
+| Setting | Effect on the CLI |
 |---|---|
-| `normal` (default) | No additional flag. Devin uses its own configured default. |
-| `accept-edits` | Allows automatic edits. |
-| `smart` | Delegates approval decisions to Devin. |
-| `dangerous` | Allows all tools without confirmation. |
-| `autonomous` | Requires a compatible CLI and sandbox configuration. |
+| `normal` (default) | Passes `--permission-mode normal` explicitly. The CLI can still run read-only tools without asking. |
+| `accept-edits` | May allow workspace edits without confirmation. |
+| `smart` | Delegates additional decisions to the CLI. |
+| `dangerous` | May allow local commands and edits without confirmation. |
+| `autonomous` | Requires compatible CLI and sandbox settings. |
 
-Set `permission_mode` in plugin settings or override it with
-`HERMES_DEVIN_ACP_PERMISSION_MODE`. A raw `--permission-mode` in
-`HERMES_DEVIN_ACP_ARGS` takes precedence. Only enable unattended execution
-in an environment where you trust the agent to make changes.
+Every ACP launch includes the profile's mode, even on a plain local launch.
+A missing or invalid setting or an unreadable profile configuration selects
+`normal`. This prevents a shared CLI config file, `DEVIN_PERMISSION_MODE` or
+a previous configuration from choosing a more permissive mode.
 
-For ACP permission requests, the plugin defaults to cancellation. To opt in,
-set `auto_approve_permissions` or `HERMES_DEVIN_ACP_AUTO_APPROVE` to a
-comma-separated list of `read`, `edit`, or `execute`. These settings apply
-to every conversation in that configuration. Each approval requires an
-explicit matching tool kind and an unambiguous `allow_once` option. The plugin
-never selects `allow_always` or infers a permission from tool descriptions.
-Leave the setting empty to keep refusing requests.
+**Upgrading from 0.3.3.** Remove `auto_approve_permissions` and
+`HERMES_DEVIN_ACP_AUTO_APPROVE`. Both are ignored. Move any intended CLI
+mode into the appropriate profile. The plugin ignores
+`HERMES_DEVIN_ACP_PERMISSION_MODE` and removes raw `--permission-mode` flags
+from launch arguments, including `HERMES_DEVIN_ACP_ARGS`. Other arguments,
+such as `--model` and `--cloud`, retain their existing behavior. A mode
+change takes effect on the next turn and prevents reuse of a process running
+under another mode.
 
 ### Streaming and reasoning
 
@@ -163,7 +174,7 @@ when available, and completion in seconds. Hermes interfaces that buffer
 Run the install command again to update. Remove only this provider with:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.3/uninstall.sh | bash
+curl -fsSL https://raw.githubusercontent.com/raffr85/hermes-devin-acp/v0.3.4/uninstall.sh | bash
 ```
 
 ## Troubleshooting
@@ -195,10 +206,11 @@ same command.
 **The provider is absent from `/model`** — restart Hermes after installation and
 verify that `HERMES_HOME` points to the same Hermes installation you run.
 
-**A turn timed out or the CLI crashed** — the plugin cancels the turn, retires the
-process and drops the session; the next turn starts a new process and a new
-session. Nothing is retried automatically, so a prompt that may already have run
-is never run twice.
+**A turn timed out or the CLI crashed** — Hermes closes a one-shot process
+directly. For a timed-out resident turn with a session ID, the plugin sends
+`session/cancel` and waits briefly for the prompt response before retiring
+the process. A crashed process is discarded. The next call starts fresh.
+The plugin never retries an uncertain prompt automatically.
 
 **Answers seem to ignore earlier turns with session reuse on** — the session was
 dropped and a fresh one received the full history, which is the conservative
@@ -212,8 +224,8 @@ contains prompt text or credentials.
 ## Measuring it yourself
 
 `scripts/e2e_real.py` runs one conversation script through the three transports
-and reports wall time, characters sent, process starts and ACP requests. It needs
-an authenticated CLI and spends the account's plan, so it is never run in CI:
+and reports wall time, characters sent, process starts and ACP requests. It uses
+a real account and may incur charges. CI uses a simulated CLI.
 
 ```bash
 HERMES_AGENT_ROOT=/path/to/hermes-agent python scripts/e2e_real.py \
@@ -231,8 +243,8 @@ contain model responses and tool arguments. Review it before sharing.
 
 The plugin registers an `external_process` `ProviderProfile` named `devin-acp`
 (aliases `devin`, `devin-subscription`). Hermes' public ACP client
-(`agent.acp_client.ACPClient`) starts `devin acp` over stdio and adapts the
-ACP conversation to its normal chat-completions transport; the plugin adds
+(`agent.acp_client.ACPClient`) starts the CLI over stdio and adapts the
+ACP conversation to its normal chat-completions transport. The plugin adds
 image input checks, the `--model` flag, `devin auth status` parsing for the setup screen, and the
 JSON model catalog. Authentication remains inside the official Devin CLI; this
 plugin does not read, copy, log, or publish Devin credentials.
@@ -244,11 +256,11 @@ Read this before you install.
 - **Processes.** The plugin runs the vendor `devin` CLI. It looks for the CLI on
   `PATH`, or at the path set in `HERMES_DEVIN_ACP_COMMAND` or `DEVIN_CLI_PATH`.
   Hermes also looks in `~/.local/bin`. By default each model turn starts one
-  `devin acp --model <model>` child process over stdio, which exits when the turn
+  `devin --permission-mode normal acp --model <model>` child process over stdio, which exits when the turn
   ends. Resident mode keeps the child alive between calls. The setup screen runs `devin auth status`, and the model picker runs
   `devin models list`.
 - **Network.** The Devin CLI talks to Cognition's servers under your Devin account.
-  Turns consume your Devin plan's included quota or on-demand credits. The plugin
+  Turns can consume quota or credits and may incur charges. The plugin
   itself makes no network calls and sends no telemetry.
 - **Credentials.** The plugin stores no credentials and reads no credential files.
   The CLI uses its own login (`devin auth login`). Every CLI call (model turns,
@@ -258,8 +270,8 @@ Read this before you install.
 - **Files.** When Devin reads or writes a file through ACP, Hermes answers inside
   the working directory it gave the session and applies its own file-safety rules.
   Hermes refuses writes that need interactive approval.
-- **Approvals.** Hermes cancels ACP permission requests by default. The optional
-  per-kind approval settings above can grant individual requests.
+- **Approvals.** Hermes cancels all ACP permission requests. The provider
+  never grants tool permissions.
 - **Commands.** Whatever the Devin CLI runs without asking for permission runs
   locally with your user's permissions. That depends on Devin's own permission
   settings. Review them before you use the provider in a repository with sensitive

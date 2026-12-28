@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-28
+
+### Fixed
+
+- Restore Hermes' cancellation of every ACP permission request, including
+  pending requests during resident turn cancellation. Remove the automatic
+  approval setting and ignore its old environment variable.
+- Resolve CLI permission mode from the active Hermes profile once per turn.
+  Always pass the mode explicitly to keep global CLI configuration, environment
+  variables and raw flags from choosing it. An absent, invalid or unreadable
+  profile setting falls back to `normal`. The CLI must support `--permission-mode normal`.
+  See [Tool permissions](README.md#tool-permissions) for migration details.
+- Separate resident processes, continued sessions and model lookups by
+  Hermes profile. Reuse no longer fingerprints the environment. Restart Hermes
+  after a CLI account or credential change within the same profile.
+- Show the provider as **Devin ACP**. Existing provider IDs and aliases still work.
+
 ## [0.3.3] - 2026-12-22
 
 ### Fixed
@@ -156,6 +173,7 @@ contract that never shipped in Hermes and fail to load on every published versio
 - Installer, uninstaller, tests, CI, release automation, and OSS community
   documentation.
 
+[0.3.4]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/raffr85/hermes-devin-acp/compare/v0.3.0...v0.3.1

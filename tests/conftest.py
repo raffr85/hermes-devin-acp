@@ -185,6 +185,9 @@ def plugin_module(monkeypatch):
     for var in ("HERMES_DEVIN_ACP_COMMAND", "DEVIN_CLI_PATH", "HERMES_DEVIN_ACP_ARGS"):
         monkeypatch.delenv(var, raising=False)
     module = load_plugin()
+    scope = module.ProfileScope("test-profile")
+    monkeypatch.setattr(module, "profile_key", lambda: scope)
+    monkeypatch.setattr(module, "launch_policy", lambda: module.LaunchPolicy(scope, "normal"))
     module.registered_profiles = registered
     yield module
     for name in list(sys.modules):

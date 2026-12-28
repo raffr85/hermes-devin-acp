@@ -146,7 +146,7 @@ def test_acp_round_trip_binds_selected_model(providers, fake_devin, tmp_path, mo
     prompt = next(event for event in events if "prompt" in event)
     assert prompt["model"] == expected_model
     assert "ping" in prompt["prompt"]
-    assert client._acp_args == [*creds["args"]]  # per-request binding leaves the client clean
+    assert client._acp_args == ["--permission-mode", "normal", *creds["args"]]  # Model binding cleared.
 
 
 def _client(profile, creds, tmp_path, **overrides):
