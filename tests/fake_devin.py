@@ -13,6 +13,7 @@ per-interval timings, so a streamed turn is measurable without touching a real a
 
 Behaviour knobs (all optional; the default is one plain chunk and no delay)::
 
+    FAKE_DEVIN_ECHO_MODE=1          report CLI mode and PID in the ACP reply
     FAKE_DEVIN_CHUNKS=3             agent_message_chunk notifications; the texts concatenate
     FAKE_DEVIN_THOUGHT_CHUNKS=2     agent_thought_chunk notifications, sent before the message
     FAKE_DEVIN_CHUNK_DELAY_MS=20    sleep before each notification and before the result
@@ -145,7 +146,7 @@ def _notify(session_id: str, kind: str, text: str, *, pid: int) -> None:
     _send_frame(frame)
 
 
-def _acp(argv: list[str]) -> int:
+def _acp(argv: list[str], permission_mode: str) -> int:
     model = argv[argv.index("--model") + 1] if "--model" in argv else next((a.split("=", 1)[1] for a in argv if a.startswith("--model=")), "swe-1-6-fast")
     pid = os.getpid()
     delay = _env_seconds("FAKE_DEVIN_CHUNK_DELAY_MS")
@@ -319,6 +320,12 @@ def _acp(argv: list[str]) -> int:
             else:
                 text = f"pong from {model}"
             text = _control("response_text", "") or text
+            if os.getenv("FAKE_DEVIN_ECHO_MODE") == "1":
+                text = json.dumps({
+                    "mode": permission_mode,
+                    "pid": pid,
+                    "matches_prompt": permission_mode in prompt_text,
+                })
             if _control("stale_chunk", ""):
                 _notify("stale-session", "agent_message_chunk", "stale", pid=pid)
             thought_chunks = _split_into(f"thinking about {model}", thought_count) if thought_count > 0 else []
@@ -426,7 +433,7 @@ def main(argv: list[str]) -> int:
                     sys.stdout.write(f"  {m['model_uid']:<36} {m['label']}\n")
         return 0
     if argv[:1] == ["acp"]:
-        return _acp(argv)
+        return _acp(argv, permission_mode)
     sys.stderr.write(f"fake devin: unsupported arguments {argv!r}\n")
     return 2
 

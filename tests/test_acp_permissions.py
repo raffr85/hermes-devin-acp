@@ -9,6 +9,7 @@ import queue
 import sys
 import threading
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -240,16 +241,20 @@ def test_identical_history_and_id_cannot_continue_across_profiles(
     assert [e["permission_mode"] for e in launches(fake_devin)] == ["smart", "smart"]
 
 
-def test_concurrent_profiles_keep_their_own_cli_policy(devin, fake_devin, monkeypatch, tmp_path):
+@pytest.mark.parametrize("iteration", range(30))
+def test_concurrent_profiles_keep_their_own_cli_policy(
+    devin, fake_devin, monkeypatch, tmp_path, iteration
+):
     monkeypatch.setenv("HERMES_DEVIN_ACP_SESSION_REUSE", "1")
     monkeypatch.setenv("HERMES_DEVIN_ACP_PERMISSION_MODE", "dangerous")
+    monkeypatch.setenv("FAKE_DEVIN_ECHO_MODE", "1")
     client = devin()
     barrier = threading.Barrier(2, timeout=10)
 
     def run(mode):
         with profile(tmp_path / mode):
             barrier.wait()
-            ask(
+            return ask(
                 client,
                 [{"role": "user", "content": mode}],
                 "same",
@@ -260,10 +265,21 @@ def test_concurrent_profiles_keep_their_own_cli_policy(devin, fake_devin, monkey
     for mode in modes:
         settings(tmp_path / mode, permission_mode=mode)
     with ThreadPoolExecutor(2) as pool:
-        list(pool.map(run, modes))
-    policies = {e["pid"]: e["permission_mode"] for e in launches(fake_devin)}
-    assert sorted(policies.values()) == sorted(modes)
-    assert all(policies[p["pid"]] in p["prompt"] for p in prompts(fake_devin))
+        replies = [json.loads(reply) for reply in pool.map(run, modes)]
+
+    # Each response travels back to its own caller on that child's ACP stream.
+    assert [reply["mode"] for reply in replies] == modes
+    assert all(reply["matches_prompt"] for reply in replies)
+    actual = {reply["pid"]: reply["mode"] for reply in replies}
+    assert len(actual) == len(modes)
+
+    # Diagnostic only. Compare simultaneous appends to the two independent pipes.
+    logged = {e["pid"]: e["permission_mode"] for e in launches(fake_devin)}
+    if logged != actual:
+        warnings.warn(
+            f"Concurrent launch evidence {iteration}, JSONL {logged}, ACP {actual}",
+            stacklevel=1,
+        )
 
 
 def test_key_does_not_scan_environment_or_include_arbitrary_arguments(devin, module, monkeypatch):
