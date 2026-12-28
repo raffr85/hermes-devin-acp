@@ -243,14 +243,17 @@ def test_a_continued_turn_sends_less_than_the_stateless_path(session_client, fak
         history.append(message("user", text))
         response = ask(stateless, list(history))
 
-    events = read_events(fake_devin.log)
-    prompt_bytes = {}
-    for event in events:
-        if event.get("kind") == "rpc_in" and event.get("method") == "session/prompt":
-            prompt_bytes[event["pid"]] = prompt_bytes.get(event["pid"], 0) + event["bytes"]
-    assert len(prompt_bytes) == 4, "three stateless processes and one resident one"
-    reused = min(prompt_bytes.values())
-    stateless_total = sum(value for value in prompt_bytes.values() if value != reused)
+    # A PID may be recycled between sequential stateless launches. The first
+    # launch is the resident, even when a single stateless prompt is smaller.
+    by_launch: list[list[int]] = []
+    for event in read_events(fake_devin.log):
+        if event.get("kind") == "process" and event.get("event") == "start":
+            by_launch.append([])
+        elif event.get("kind") == "rpc_in" and event.get("method") == "session/prompt":
+            by_launch[-1].append(event["bytes"])
+    assert [len(batch) for batch in by_launch] == [3, 1, 1, 1]
+    reused = sum(by_launch[0])
+    stateless_total = sum(batch[0] for batch in by_launch[1:])
     print(f"\nprompt bytes: reuse={reused} stateless={stateless_total}")
     assert reused < stateless_total, "a continuation must put less on the wire than a full re-send"
 

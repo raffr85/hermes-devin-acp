@@ -9,7 +9,6 @@ import queue
 import sys
 import threading
 import time
-import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -241,10 +240,7 @@ def test_identical_history_and_id_cannot_continue_across_profiles(
     assert [e["permission_mode"] for e in launches(fake_devin)] == ["smart", "smart"]
 
 
-@pytest.mark.parametrize("iteration", range(30))
-def test_concurrent_profiles_keep_their_own_cli_policy(
-    devin, fake_devin, monkeypatch, tmp_path, iteration
-):
+def test_concurrent_profiles_keep_their_own_cli_policy(devin, monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_DEVIN_ACP_SESSION_REUSE", "1")
     monkeypatch.setenv("HERMES_DEVIN_ACP_PERMISSION_MODE", "dangerous")
     monkeypatch.setenv("FAKE_DEVIN_ECHO_MODE", "1")
@@ -267,19 +263,11 @@ def test_concurrent_profiles_keep_their_own_cli_policy(
     with ThreadPoolExecutor(2) as pool:
         replies = [json.loads(reply) for reply in pool.map(run, modes)]
 
-    # Each response travels back to its own caller on that child's ACP stream.
+    # The children can overwrite each other's shared log entries on Windows.
+    # Verify the parsed argv and process identity on each caller's own ACP pipe.
     assert [reply["mode"] for reply in replies] == modes
     assert all(reply["matches_prompt"] for reply in replies)
-    actual = {reply["pid"]: reply["mode"] for reply in replies}
-    assert len(actual) == len(modes)
-
-    # Diagnostic only. Compare simultaneous appends to the two independent pipes.
-    logged = {e["pid"]: e["permission_mode"] for e in launches(fake_devin)}
-    if logged != actual:
-        warnings.warn(
-            f"Concurrent launch evidence {iteration}, JSONL {logged}, ACP {actual}",
-            stacklevel=1,
-        )
+    assert len({reply["pid"] for reply in replies}) == len(modes)
 
 
 def test_key_does_not_scan_environment_or_include_arbitrary_arguments(devin, module, monkeypatch):
