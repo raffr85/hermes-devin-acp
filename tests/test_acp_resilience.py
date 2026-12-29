@@ -391,3 +391,72 @@ def test_a_late_stop_does_not_reach_the_next_request(client, fake_devin, monkeyp
     second.join(timeout=20)
     stopper.join(timeout=20)
     assert outcome[0].choices[0].message.content.startswith("pong")
+
+
+def test_a_stop_right_after_the_handshake_retires_the_new_process(client, fake_devin, monkeypatch):
+    """``cancel()`` is still ending the process when the next request asks for one."""
+    instance, module, _control = client
+    connected, resume_turn, stopping, resume_stop = (threading.Event() for _ in range(4))
+    hold, terminate = instance._hold, instance._terminate_process
+    canceller = []
+
+    def paused_hold(process, connection=None):
+        if connection is not None and not connected.is_set():
+            connected.set()
+            assert resume_turn.wait(20)
+        hold(process, connection)
+
+    def paused_terminate(process):
+        if threading.current_thread() in canceller:
+            stopping.set()
+            assert resume_stop.wait(20)
+        terminate(process)
+
+    monkeypatch.setattr(instance, "_hold", paused_hold)
+    monkeypatch.setattr(instance, "_terminate_process", paused_terminate)
+    worker, outcome = _in_thread(lambda: ask(instance, "stopped"))
+    assert connected.wait(20)
+
+    def stop():
+        canceller.append(threading.current_thread())
+        instance.cancel()
+
+    stopper, _ = _in_thread(stop)
+    assert stopping.wait(20)
+    resume_turn.set()
+    worker.join(timeout=20)
+    assert isinstance(outcome[0], RuntimeError)
+    assert module.resident_count() == 0
+    resume_stop.set()
+    stopper.join(timeout=20)
+    assert ask(instance, "next").choices[0].message.content.startswith("pong")
+    assert len(prompts(fake_devin)) == 1
+
+
+def test_stop_reaches_a_stream_whose_worker_has_not_sent_anything(client, fake_devin, monkeypatch):
+    instance, module, _control = client
+    entered, resume = threading.Event(), threading.Event()
+    normalize = module._text_only_messages
+    consumer = []
+
+    def paused(messages):
+        if consumer and threading.current_thread() is not consumer[0] and not entered.is_set():
+            entered.set()
+            assert resume.wait(20)
+        return normalize(messages)
+
+    def consume():
+        chunks = instance.chat.completions.create(
+            model=MODEL, messages=[{"role": "user", "content": "stopped"}], timeout=60, stream=True)
+        consumer.append(threading.current_thread())
+        return list(chunks)
+
+    monkeypatch.setattr(module, "_text_only_messages", paused)
+    worker, outcome = _in_thread(consume)
+    assert entered.wait(20)
+    instance.cancel()
+    resume.set()
+    worker.join(timeout=20)
+    assert isinstance(outcome[0], RuntimeError)
+    assert ask(instance, "next").choices[0].message.content.startswith("pong")
+    assert len(prompts(fake_devin)) == 1

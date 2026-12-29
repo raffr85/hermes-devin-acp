@@ -423,12 +423,26 @@ def client_class() -> type:
                 if not live.cancelled.is_set():
                     live.process, live.connection = process, connection
                     return
+                if connection is not None and live.process is process:
+                    connection.healthy = False  # Started for this request, so cancel() is ending it.
             raise RuntimeError(f"{self.label} request cancelled")
 
         def _drop(self) -> None:
             if (live := self._request_state.live) is not None:
                 with self._live_lock:
                     live.process = live.connection = None
+
+        @contextlib.contextmanager
+        def _track(self, cancelled: threading.Event):
+            """Let ``cancel()`` reach a request from its first step to its last."""
+            live = _LiveRequest(cancelled)
+            with self._live_lock:
+                self._live_requests.add(live)
+            try:
+                yield live
+            finally:
+                with self._live_lock:
+                    self._live_requests.discard(live)
 
         def _spawn(self) -> Any:
             process = super()._spawn()
@@ -492,7 +506,15 @@ def client_class() -> type:
                 self._request_state.connection = None
                 self._request_state.policy = None
 
-        def _create_chat_completion(self, *, messages: Any = None, tools: Any = None, **kwargs: Any) -> Any:
+        def _create_chat_completion(self, **kwargs: Any) -> Any:
+            state = self._request_state
+            if state.live is not None:  # A stream worker: its consumer already tracks the request.
+                return self._complete(**kwargs)
+            state.cancelled = threading.Event()
+            with self._track(state.cancelled) as state.live:
+                return self._complete(**kwargs)
+
+        def _complete(self, *, messages: Any = None, tools: Any = None, **kwargs: Any) -> Any:
             """Remember the history and tool schemas: they decide whether a session may continue.
 
             ``stream=True`` from a caller that asks for it directly is served by
@@ -513,10 +535,6 @@ def client_class() -> type:
                     and resident_enabled() and profile_key() is not None
                 ):
                     return stream_completion(self, messages=state.messages, tools=tools, **kwargs)
-                state.cancelled = state.cancelled or threading.Event()
-                live = state.live = _LiveRequest(state.cancelled)
-                with self._live_lock:
-                    self._live_requests.add(live)
                 completion = super()._create_chat_completion(messages=state.messages, tools=tools, **kwargs)
                 if state.pending is not None:
                     # Hermes has now parsed the response, including any generated tool IDs.
@@ -526,10 +544,11 @@ def client_class() -> type:
                     _sessions.complete(record, messages=history, response=reply.content or "",
                                        tool_calls=calls, continued=continued)
                 return completion
+            except TimeoutError as exc:
+                if state.cancelled is not None and state.cancelled.is_set():
+                    raise RuntimeError(f"{self.label} request cancelled") from exc
+                raise
             finally:
-                if state.live is not None:
-                    with self._live_lock:
-                        self._live_requests.discard(state.live)
                 state.__dict__.clear()
 
         def _run_prompt_with_sessions(
