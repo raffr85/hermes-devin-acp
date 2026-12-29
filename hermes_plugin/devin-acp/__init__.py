@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -689,7 +690,9 @@ class DevinACPProfile(ProviderProfile):
         if completed is None:
             detail = f"`{command} auth status` did not respond within {CLI_TIMEOUT_SECONDS:g}s. Run it manually to inspect the CLI."
             return _status(available=False, logged_in=False, detail=detail, login_command=login_command)
-        shown = command if shutil.which(command) else resolved  # The user's shell may not find it either.
+        shown = command
+        if not shutil.which(command):  # The user's shell may not find it either.
+            shown = subprocess.list2cmdline([resolved]) if os.name == "nt" else shlex.quote(resolved)
         logged_in = parse_auth_status(f"{completed.stdout}\n{completed.stderr}", completed.returncode)
         detail = "Devin CLI is authenticated." if logged_in else f"Devin CLI is not authenticated. Run: {shown} auth login"
         return _status(available=True, logged_in=logged_in, detail=detail, login_command=login_command)

@@ -259,11 +259,11 @@ def test_setup_and_catalog_use_the_cli_hermes_launches(providers, tmp_path, monk
         pytest.skip("this Hermes has no stale-override fallback")
     from hermes_cli.auth import resolve_external_process_provider_credentials
 
-    launcher = tmp_path / "home" / ".local" / "bin" / "devin"
+    launcher = tmp_path / "my home" / ".local" / "bin" / "devin"
     launcher.parent.mkdir(parents=True)
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_DEVIN}" "$@"\n')
     launcher.chmod(0o755)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "my home"))
     monkeypatch.setenv("PATH", "/usr/bin:/bin")  # What a service or desktop launch has.
     monkeypatch.setenv("FAKE_DEVIN_LOGGED_IN", "1")
     monkeypatch.delenv("DEVIN_CLI_PATH", raising=False)
@@ -278,4 +278,4 @@ def test_setup_and_catalog_use_the_cli_hermes_launches(providers, tmp_path, monk
     assert status["login_command"] == [str(launcher), "auth", "login"]
     assert [row["id"] for row in profile.discover_models()] == PICKER_IDS
     monkeypatch.delenv("FAKE_DEVIN_LOGGED_IN")
-    assert f"Run: {launcher} auth login" in profile.setup_status()["detail"]
+    assert f"Run: '{launcher}' auth login" in profile.setup_status()["detail"]
