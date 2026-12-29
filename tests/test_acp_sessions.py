@@ -331,3 +331,40 @@ def test_reuse_is_off_by_default(devin, fake_devin, monkeypatch):
                  message("user", "two")])
     summary = summarize(read_events(fake_devin.log))
     assert summary["counts"]["session/new"] == 2, "without the opt-in every turn opens a session"
+
+
+JSON_OBJECT = {"type": "json_object"}
+SHELL_TOOL = {"type": "function", "function": {"name": "shell", "parameters": {"type": "object"}}}
+
+
+def test_a_json_format_keeps_the_session_through_a_tool_round_trip(session_client, fake_devin):
+    client, _, control = session_client
+
+    def ask_json(messages):
+        return client.chat.completions.create(
+            model=MODEL, messages=messages, timeout=60, session_id="chat", tools=[SHELL_TOOL],
+            tool_choice="required", extra_body={"response_format": JSON_OBJECT})
+
+    control.write_text(json.dumps({"tool_call": TOOL_CALL_TEXT}), encoding="utf-8")
+    call = ask_json([message("user", "run ls")]).choices[0].message.tool_calls[0]
+    control.write_text(json.dumps({}), encoding="utf-8")
+    ask_json([message("user", "run ls"), assistant_call(call.id, call.function.name, call.function.arguments),
+              message("tool", "file-a", tool_call_id=call.id)])
+
+    assert summarize(read_events(fake_devin.log))["counts"]["session/new"] == 1
+    first, second = prompts(fake_devin)
+    assert "file-a" in second and "run ls" not in second
+    for prompt in (first, second):
+        assert prompt.count("must be only one JSON object") == 1
+        assert "does not apply to <tool_call> blocks" in prompt
+
+
+def test_dropping_the_json_format_starts_a_new_session(session_client, fake_devin):
+    """The old session still holds the JSON instruction."""
+    client, _, _ = session_client
+    first = client.chat.completions.create(
+        model=MODEL, messages=[message("user", "first")], timeout=60, session_id="chat", response_format=JSON_OBJECT)
+    ask(client, [message("user", "first"), message("assistant", first.choices[0].message.content),
+                 message("user", "second")])
+    assert summarize(read_events(fake_devin.log))["counts"]["session/new"] == 2
+    assert "JSON object" not in prompts(fake_devin)[1]

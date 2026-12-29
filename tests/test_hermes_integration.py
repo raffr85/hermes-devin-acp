@@ -256,7 +256,7 @@ SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}}, "require
 @pytest.mark.parametrize("nested", [False, True])
 @pytest.mark.parametrize("response_format,expected", [
     ({"type": "json_schema", "json_schema": {"name": "trip", "schema": SCHEMA}}, json.dumps(SCHEMA)),
-    ({"type": "json_object"}, "Reply with only one JSON value"),
+    ({"type": "json_object"}, "must be only one JSON object"),
     ({"type": "text"}, None),
     (None, None),
 ])
@@ -270,5 +270,5 @@ def test_response_format_reaches_the_prompt(providers, fake_devin, tmp_path, nes
     client.chat.completions.create(model="swe-1-6-fast", messages=messages, timeout=60, **request)
     prompt = next(e["prompt"] for e in map(json.loads, fake_devin.log.read_text().splitlines()) if "prompt" in e)
     assert "Trip: Almaty." in prompt
-    assert (expected in prompt) if expected else ("JSON value" not in prompt)
+    assert (prompt.count(expected) == 1) if expected else ("final answer must" not in prompt)
     assert messages == [{"role": "user", "content": "Trip: Almaty."}]
