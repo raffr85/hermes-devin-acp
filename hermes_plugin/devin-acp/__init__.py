@@ -383,6 +383,18 @@ def client_class() -> type:
             close_residents(self)
             super().close()
 
+        def cancel(self) -> None:
+            """Stop: Hermes calls this from another thread while the request is still blocked.
+
+            Without it Hermes only looks for HTTP sockets, finds none, and the CLI keeps
+            generating. Ending the child fails the blocked request at once. The client stays
+            usable, and the next request starts a new process.
+            """
+            with self._active_process_lock:
+                processes = tuple(self._active_processes)
+            for process in processes:
+                self._terminate_process(process)
+
         @property
         def _acp_args(self) -> list[str]:
             state = self._request_state

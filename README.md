@@ -210,6 +210,7 @@ verify that `HERMES_HOME` points to the same Hermes installation you run.
 directly. For a timed-out resident turn with a session ID, the plugin sends
 `session/cancel` and waits briefly for the prompt response before retiring
 the process. A crashed process is discarded. The next call starts fresh.
+Pressing Stop in Hermes ends the CLI process of the request being stopped.
 The plugin never retries an uncertain prompt automatically.
 
 **Answers seem to ignore earlier turns with session reuse on** — the session was

@@ -244,3 +244,34 @@ def test_thirty_turns_do_not_accumulate_processes_or_sessions(client, fake_devin
     assert summary["counts"]["session/prompt"] == 30
     assert module.resident_count() == 1
     assert len(module.session_registry().snapshot()) == 1
+
+
+@pytest.mark.parametrize("resident", ["0", "1"])
+def test_stop_from_another_thread_ends_the_child_and_the_next_turn_works(
+    client, fake_devin, monkeypatch, resident
+):
+    instance, _module, control = client
+    monkeypatch.setenv("HERMES_DEVIN_ACP_RESIDENT", resident)
+    set_control(control, prompt_error="silent")
+    outcome = []
+
+    def blocked():
+        try:
+            outcome.append(ask(instance, "slow"))
+        except RuntimeError as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=blocked, daemon=True)
+    worker.start()
+    deadline = time.monotonic() + 20
+    while not (fake_devin.log.exists() and prompts(fake_devin)) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    child = next(iter(instance._active_processes))
+    instance.cancel()
+    worker.join(timeout=10)
+    assert not worker.is_alive() and child.poll() is not None
+    assert isinstance(outcome[0], RuntimeError)
+
+    set_control(control)
+    assert ask(instance, "again").choices[0].message.content.startswith("pong")
+    assert len(prompts(fake_devin)) == 2  # The stopped prompt is never resent.
