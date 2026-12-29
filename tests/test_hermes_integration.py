@@ -248,3 +248,27 @@ def test_cli_calls_do_not_receive_github_token(providers, fake_devin, monkeypatc
     assert {tuple(event["cli"]) for event in calls} >= {("auth", "status"), ("models", "list")}
     assert not any(event["has_gh_token"] for event in calls)
 
+
+
+SCHEMA = {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("response_format,expected", [
+    ({"type": "json_schema", "json_schema": {"name": "trip", "schema": SCHEMA}}, json.dumps(SCHEMA)),
+    ({"type": "json_object"}, "Reply with only one JSON value"),
+    ({"type": "text"}, None),
+    (None, None),
+])
+def test_response_format_reaches_the_prompt(providers, fake_devin, tmp_path, nested, response_format, expected):
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    profile = providers.get_provider_profile("devin-acp")
+    client = _client(profile, resolve_external_process_provider_credentials("devin-acp"), tmp_path)
+    messages = [{"role": "user", "content": "Trip: Almaty."}]
+    request = {"extra_body": {"response_format": response_format}} if nested else {"response_format": response_format}
+    client.chat.completions.create(model="swe-1-6-fast", messages=messages, timeout=60, **request)
+    prompt = next(e["prompt"] for e in map(json.loads, fake_devin.log.read_text().splitlines()) if "prompt" in e)
+    assert "Trip: Almaty." in prompt
+    assert (expected in prompt) if expected else ("JSON value" not in prompt)
+    assert messages == [{"role": "user", "content": "Trip: Almaty."}]

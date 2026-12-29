@@ -327,6 +327,18 @@ def _text_only_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] 
     return result
 
 
+def _with_response_format(messages: list[dict[str, Any]], response_format: Any) -> list[dict[str, Any]]:
+    """Ask for the requested JSON in the prompt: ACP has no ``response_format`` field."""
+    kind = response_format.get("type") if isinstance(response_format, dict) else None
+    if kind not in ("json_object", "json_schema"):
+        return messages
+    text = "Reply with only one JSON value, without Markdown fences or other text."
+    spec = response_format.get("json_schema") if kind == "json_schema" else None
+    if isinstance(spec, dict) and (schema := spec.get("schema")):
+        text += f" It must match this JSON Schema:\n{json.dumps(schema, ensure_ascii=False)}"
+    return [*messages, {"role": "system", "content": text}]
+
+
 class _RequestState(threading.local):
     policy: LaunchPolicy | None = None
     model: str = ""
@@ -438,7 +450,11 @@ def client_class() -> type:
             ``stream=True`` from a caller that asks for it directly is served by
             ``stream_completion``. Other calls use the buffered path.
             """
+            extra_body = kwargs.get("extra_body")
+            wanted = (extra_body or {}).get("response_format") if isinstance(extra_body, dict) else None
             messages = _text_only_messages(messages or [])
+            if messages is not None:
+                messages = _with_response_format(messages, wanted or kwargs.get("response_format"))
             state = self._request_state
             state.image_notice = messages is None
             state.messages = messages or []
