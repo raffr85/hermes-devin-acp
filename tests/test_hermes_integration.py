@@ -277,3 +277,5 @@ def test_setup_and_catalog_use_the_cli_hermes_launches(providers, tmp_path, monk
     assert (status["available"], status["logged_in"]) == (True, True)
     assert status["login_command"] == [str(launcher), "auth", "login"]
     assert [row["id"] for row in profile.discover_models()] == PICKER_IDS
+    monkeypatch.delenv("FAKE_DEVIN_LOGGED_IN")
+    assert f"Run: {launcher} auth login" in profile.setup_status()["detail"]
