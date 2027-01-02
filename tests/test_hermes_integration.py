@@ -16,6 +16,7 @@ import warnings
 import pytest
 
 from tests.conftest import (
+    FAKE_DEVIN,
     HERMES_ACP_CLIENT_ATTRIBUTES,
     HERMES_PROFILE_FIELDS,
 )
@@ -248,3 +249,33 @@ def test_cli_calls_do_not_receive_github_token(providers, fake_devin, monkeypatc
     assert {tuple(event["cli"]) for event in calls} >= {("auth", "status"), ("models", "list")}
     assert not any(event["has_gh_token"] for event in calls)
 
+
+
+@pytest.mark.skipif(os.name == "nt", reason="~/.local/bin is a POSIX install location")
+@pytest.mark.parametrize("override", [None, "/no/such/devin"])
+def test_setup_and_catalog_use_the_cli_hermes_launches(providers, tmp_path, monkeypatch, override):
+    launcher_module = pytest.importorskip("hermes_cli.auth_external_process")
+    if override and not hasattr(launcher_module, "external_process_command_and_path"):
+        pytest.skip("this Hermes has no stale-override fallback")
+    from hermes_cli.auth import resolve_external_process_provider_credentials
+
+    launcher = tmp_path / "my home" / ".local" / "bin" / "devin"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_DEVIN}" "$@"\n')
+    launcher.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path / "my home"))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # What a service or desktop launch has.
+    monkeypatch.setenv("FAKE_DEVIN_LOGGED_IN", "1")
+    monkeypatch.delenv("DEVIN_CLI_PATH", raising=False)
+    monkeypatch.delenv("HERMES_DEVIN_ACP_COMMAND", raising=False)
+    if override:
+        monkeypatch.setenv("HERMES_DEVIN_ACP_COMMAND", override)
+
+    assert resolve_external_process_provider_credentials("devin-acp")["command"] == str(launcher)
+    profile = providers.get_provider_profile("devin-acp")
+    status = profile.setup_status()
+    assert (status["available"], status["logged_in"]) == (True, True)
+    assert status["login_command"] == [str(launcher), "auth", "login"]
+    assert [row["id"] for row in profile.discover_models()] == PICKER_IDS
+    monkeypatch.delenv("FAKE_DEVIN_LOGGED_IN")
+    assert f"Run: '{launcher}' auth login" in profile.setup_status()["detail"]
