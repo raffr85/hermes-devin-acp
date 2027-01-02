@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -82,6 +83,24 @@ def resolve_command() -> str:
     return DEFAULT_COMMAND
 
 
+def resolve_cli() -> tuple[str, str | None]:
+    """Configured command and its executable, including the places only Hermes' launcher looks.
+
+    A gateway or desktop launch often has no ``~/.local/bin`` in PATH. Hermes still starts model
+    turns from there, and newer versions fall back to ``devin`` when an override went stale.
+    """
+    command = resolve_command()
+    if resolved := shutil.which(command):
+        return command, resolved
+    try:
+        import hermes_cli.auth_external_process as launcher
+    except ImportError:
+        return command, None
+    if hasattr(launcher, "external_process_command_and_path"):
+        return launcher.external_process_command_and_path(devin_acp)
+    return command, launcher.resolve_external_process_command(command)  # Hermes 0.23.2
+
+
 def run_cli(
     args: list[str] | tuple[str, ...],
     *,
@@ -89,7 +108,7 @@ def run_cli(
 ) -> subprocess.CompletedProcess[str] | None:
     """Run ``devin <args>``; ``None`` when the CLI is missing or does not finish in time."""
     profile_key()  # Hosted activities cannot use local CLI credentials, including discovery.
-    command = shutil.which(resolve_command())
+    _, command = resolve_cli()
     if not command:
         return None
     # Same environment as model turns: Hermes strips bot, GitHub and infrastructure secrets.
@@ -662,8 +681,7 @@ class DevinACPProfile(ProviderProfile):
 
     def setup_status(self, **kwargs: Any) -> dict[str, Any]:
         """Real login state: ``devin auth status`` exits 0 even when logged out, so read its text."""
-        command = resolve_command()
-        resolved = shutil.which(command)
+        command, resolved = resolve_cli()
         login_command = [resolved or command, *LOGIN_ARGS]
         if not resolved:
             detail = f"Devin CLI '{command}' was not found. Install it from https://cli.devin.ai/install.sh"
@@ -672,8 +690,11 @@ class DevinACPProfile(ProviderProfile):
         if completed is None:
             detail = f"`{command} auth status` did not respond within {CLI_TIMEOUT_SECONDS:g}s. Run it manually to inspect the CLI."
             return _status(available=False, logged_in=False, detail=detail, login_command=login_command)
+        shown = command
+        if not shutil.which(command):  # The user's shell may not find it either.
+            shown = subprocess.list2cmdline([resolved]) if os.name == "nt" else shlex.quote(resolved)
         logged_in = parse_auth_status(f"{completed.stdout}\n{completed.stderr}", completed.returncode)
-        detail = "Devin CLI is authenticated." if logged_in else f"Devin CLI is not authenticated. Run: {command} auth login"
+        detail = "Devin CLI is authenticated." if logged_in else f"Devin CLI is not authenticated. Run: {shown} auth login"
         return _status(available=True, logged_in=logged_in, detail=detail, login_command=login_command)
 
     def _fetch_model_rows(self) -> list[dict[str, str]] | None:

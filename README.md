@@ -255,7 +255,7 @@ Read this before you install.
 
 - **Processes.** The plugin runs the vendor `devin` CLI. It looks for the CLI on
   `PATH`, or at the path set in `HERMES_DEVIN_ACP_COMMAND` or `DEVIN_CLI_PATH`.
-  Hermes also looks in `~/.local/bin`. By default each model turn starts one
+  Like Hermes, it then looks in `~/.local/bin`. By default each model turn starts one
   `devin --permission-mode normal acp --model <model>` child process over stdio, which exits when the turn
   ends. Resident mode keeps the child alive between calls. The setup screen runs `devin auth status`, and the model picker runs
   `devin models list`.
