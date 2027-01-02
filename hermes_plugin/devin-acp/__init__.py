@@ -346,7 +346,17 @@ def _text_only_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] 
     return result
 
 
+@dataclass(eq=False)
+class _LiveRequest:
+    """One request ``cancel()`` may stop, and the process it holds right now, if any."""
+
+    cancelled: threading.Event
+    process: Any = None
+    connection: Any = None
+
+
 class _RequestState(threading.local):
+    live: _LiveRequest | None = None
     policy: LaunchPolicy | None = None
     model: str = ""
     image_notice: bool = False
@@ -396,11 +406,71 @@ def client_class() -> type:
             self._request_state = _RequestState()
             self._resident_owner = object()
             self._close_epoch = 0
+            self._live_requests: set[_LiveRequest] = set()
+            self._live_lock = threading.Lock()
             super().__init__(**kwargs)
 
         def close(self) -> None:
             close_residents(self)
             super().close()
+
+        def cancel(self) -> None:
+            """Stop: Hermes calls this from another thread while the request is still blocked.
+
+            Without it Hermes only looks for HTTP sockets, finds none, and the CLI keeps
+            generating. Only requests live at this moment are stopped: one still starting its
+            process stops in ``_hold``, and a later one is not affected.
+            """
+            processes = []
+            with self._live_lock:
+                for live in self._live_requests:
+                    live.cancelled.set()
+                    if live.connection is not None:
+                        live.connection.healthy = False  # The next turn must not pick it up while it exits.
+                        live.connection.reason = "cancelled"
+                    if live.process is not None:
+                        processes.append(live.process)
+            for process in processes:
+                self._terminate_process(process)
+
+        def _hold(self, process: Any, connection: Any = None) -> None:
+            """Give the current request its process, unless Stop arrived before it had one."""
+            live = self._request_state.live
+            if live is None:
+                return  # Model discovery, outside a completion.
+            with self._live_lock:
+                if not live.cancelled.is_set():
+                    live.process, live.connection = process, connection
+                    return
+                if connection is not None and live.process is process:
+                    connection.healthy = False  # Started for this request, so cancel() is ending it.
+            raise RuntimeError(f"{self.label} request cancelled")
+
+        def _drop(self) -> None:
+            if (live := self._request_state.live) is not None:
+                with self._live_lock:
+                    live.process = live.connection = None
+
+        @contextlib.contextmanager
+        def _track(self, cancelled: threading.Event):
+            """Let ``cancel()`` reach a request from its first step to its last."""
+            live = _LiveRequest(cancelled)
+            with self._live_lock:
+                self._live_requests.add(live)
+            try:
+                yield live
+            finally:
+                with self._live_lock:
+                    self._live_requests.discard(live)
+
+        def _spawn(self) -> Any:
+            process = super()._spawn()
+            try:
+                self._hold(process)
+            except RuntimeError:
+                self._release_process(process)
+                raise
+            return process
 
         @property
         def _acp_args(self) -> list[str]:
@@ -435,23 +505,35 @@ def client_class() -> type:
                     return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
                 deadline = time.monotonic() + timeout_seconds
                 with resident_turn(self, deadline) as connection:
-                    state = self._request_state
-                    state.connection = connection
-                    state.deadline = deadline
-                    if session_reuse_enabled() and state.conversation:
-                        return self._run_prompt_with_sessions(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
-                    _sessions.discard(connection.key)
+                    self._hold(connection.proc, connection)
                     try:
-                        return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
-                    except BaseException as exc:
-                        self._recover(connection, exc, state.created_session)
-                        raise
+                        state = self._request_state
+                        state.connection = connection
+                        state.deadline = deadline
+                        if session_reuse_enabled() and state.conversation:
+                            return self._run_prompt_with_sessions(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
+                        _sessions.discard(connection.key)
+                        try:
+                            return super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model, **kwargs)
+                        except BaseException as exc:
+                            self._recover(connection, exc, state.created_session)
+                            raise
+                    finally:
+                        self._drop()  # Before the pool lends this process to another request.
             finally:
                 self._request_state.model = ""
                 self._request_state.connection = None
                 self._request_state.policy = None
 
-        def _create_chat_completion(self, *, messages: Any = None, tools: Any = None, **kwargs: Any) -> Any:
+        def _create_chat_completion(self, **kwargs: Any) -> Any:
+            state = self._request_state
+            if state.live is not None:  # A stream worker: its consumer already tracks the request.
+                return self._complete(**kwargs)
+            state.cancelled = threading.Event()
+            with self._track(state.cancelled) as state.live:
+                return self._complete(**kwargs)
+
+        def _complete(self, *, messages: Any = None, tools: Any = None, **kwargs: Any) -> Any:
             """Remember the history and tool schemas: they decide whether a session may continue.
 
             ``stream=True`` from a caller that asks for it directly is served by
@@ -481,6 +563,10 @@ def client_class() -> type:
                     _sessions.complete(record, messages=history, response=reply.content or "",
                                        tool_calls=calls, continued=continued)
                 return completion
+            except TimeoutError as exc:
+                if state.cancelled is not None and state.cancelled.is_set():
+                    raise RuntimeError(f"{self.label} request cancelled") from exc
+                raise
             finally:
                 state.__dict__.clear()
 

@@ -133,6 +133,7 @@ class StrictACPClient:
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         unknown = {name for name in vars(cls) if not name.startswith("_")} - set(HERMES_ACP_CLIENT_ATTRIBUTES)
+        unknown.discard("cancel")  # Optional hook: Hermes looks it up on the subclass.
         if unknown:
             raise TypeError(f"ACPClient has no class attribute {min(unknown)!r}")
 

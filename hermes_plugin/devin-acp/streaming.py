@@ -48,9 +48,9 @@ def stream_completion(
     cancelled = threading.Event()
     conversation = self._request_state.conversation
 
-    def worker() -> None:
+    def worker(live: Any) -> None:
         state = self._request_state
-        state.cancelled, state.on_update = cancelled, sink
+        state.live, state.cancelled, state.on_update = live, cancelled, sink
         try:
             completion = self._create_chat_completion(
                 messages=messages,
@@ -68,7 +68,7 @@ def stream_completion(
         finally:
             self._request_state.__dict__.clear()
 
-    thread = threading.Thread(target=contextvars.copy_context().run, args=(worker,), daemon=True)
+    context = contextvars.copy_context()
 
     def chunks() -> Any:
         # Hold a possible XML or JSON tool block until Hermes can parse it.
@@ -173,11 +173,13 @@ def stream_completion(
                 return
 
     def stream():
-        thread.start()
-        try:
-            yield from chunks()
-        finally:
-            cancelled.set()
-            thread.join(timeout=CANCEL_GRACE_SECONDS + 0.5)
+        with self._track(cancelled) as live:  # Before the worker runs, so Stop cannot miss it.
+            thread = threading.Thread(target=context.run, args=(worker, live), daemon=True)
+            thread.start()
+            try:
+                yield from chunks()
+            finally:
+                cancelled.set()
+                thread.join(timeout=CANCEL_GRACE_SECONDS + 0.5)
 
     return stream()
