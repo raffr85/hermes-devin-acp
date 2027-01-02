@@ -166,3 +166,13 @@ def test_streaming_bare_tool_json_is_parsed_exactly_once(streaming):
     messages, _, chunks = parts(stream(client))
     assert not messages
     assert [c.function.name for c in chunks[-2].choices[0].delta.tool_calls] == ["read"]
+
+
+def test_a_streamed_json_request_carries_the_schema_once(streaming, fake_devin):
+    client, _control = streaming
+    schema = {"type": "object", "properties": {"city": {"type": "string"}}}
+    list(client.chat.completions.create(
+        model=MODEL, messages=[{"role": "user", "content": "hello"}], timeout=60, stream=True,
+        response_format={"type": "json_schema", "json_schema": {"name": "trip", "schema": schema}}))
+    prompt = next(event["prompt"] for event in read_events(fake_devin.log) if "prompt" in event)
+    assert prompt.count(json.dumps(schema)) == 1

@@ -185,6 +185,10 @@ asks you to switch providers or describe the image instead of silently sending
 just the text. On subsequent text turns, older user images are marked as
 `[image omitted]` in the transcript.
 
+ACP has no `response_format` field either. The provider writes a requested JSON
+object or JSON Schema into the prompt. The CLI does not enforce it, so callers
+still need to validate the reply.
+
 **`Devin CLI was not found`** — install it and open a new shell so `devin` is in
 `PATH`.
 

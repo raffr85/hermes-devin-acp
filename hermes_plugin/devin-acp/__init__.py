@@ -346,6 +346,24 @@ def _text_only_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]] 
     return result
 
 
+def _format_instruction(kwargs: dict[str, Any], tools: Any) -> str:
+    """The requested JSON reply as prompt text: ACP has no ``response_format`` field."""
+    extra_body = kwargs.get("extra_body")
+    nested = extra_body.get("response_format") if isinstance(extra_body, dict) else None
+    wanted = nested or kwargs.get("response_format")
+    kind = wanted.get("type") if isinstance(wanted, dict) else None
+    if kind not in ("json_object", "json_schema"):
+        return ""
+    value = "JSON object" if kind == "json_object" else "JSON value"
+    text = f"Your final answer must be only one {value}, without Markdown fences or other text."
+    if tools:
+        text += " This does not apply to <tool_call> blocks: when you call a tool, output only those."
+    spec = wanted.get("json_schema") if kind == "json_schema" else None
+    if isinstance(spec, dict) and (schema := spec.get("schema")):
+        text += f" The final answer must match this JSON Schema:\n{json.dumps(schema, ensure_ascii=False)}"
+    return text
+
+
 @dataclass(eq=False)
 class _LiveRequest:
     """One request ``cancel()`` may stop, and the process it holds right now, if any."""
@@ -363,6 +381,7 @@ class _RequestState(threading.local):
     pending: tuple | None = None
     conversation: str = ""
     tool_choice: Any = None
+    format_instruction: str = ""
     connection: Any = None
     cancelled: Any = None
     messages: list[dict[str, Any]] | None = None
@@ -496,6 +515,8 @@ def client_class() -> type:
                     "Switch to a vision provider or describe the image in text."
                 )
                 return notice, ""
+            if self._request_state.format_instruction:
+                prompt_text = f"{prompt_text}\n\n{self._request_state.format_instruction}"
             model = explicit_model(self._base_acp_args) or model
             self._request_state.model = str(model or "").strip()
             self._request_state.created_session = ""
@@ -545,6 +566,8 @@ def client_class() -> type:
             state.messages = messages or []
             state.tools = tools or []
             state.tool_choice = kwargs.get("tool_choice")
+            # Kept out of the messages, so the history still matches when a session continues.
+            state.format_instruction = _format_instruction(kwargs, tools)
             identity = kwargs.pop("session_id", None)
             state.conversation = identity if isinstance(identity, str) and identity.strip() else ""
             kwargs["model"] = explicit_model(self._base_acp_args) or kwargs.get("model")
@@ -587,7 +610,9 @@ def client_class() -> type:
             raw_messages = list(self._request_state.messages or [])
             messages = messages_fingerprint(raw_messages)
             system_fp = system_fingerprint(raw_messages)
-            tools_fp = tools_fingerprint([self._request_state.tools, self._request_state.tool_choice])
+            tools_fp = tools_fingerprint(
+                [self._request_state.tools, self._request_state.tool_choice, self._request_state.format_instruction]
+            )
             model_id = str(model or "").strip()
             connection = self._request_state.connection
             record, _verdict = _sessions.claim(
@@ -599,6 +624,8 @@ def client_class() -> type:
                 # The session already holds everything up to and including the reply it gave, so
                 # only the messages after that echo are new: tool results, then the user's turn.
                 delta = render_delta(raw_messages[len(record.sent_history) + 1:])
+                if self._request_state.format_instruction:
+                    delta = f"{delta}\n\n{self._request_state.format_instruction}"
                 try:
                     text, reasoning = self._continue_session(
                         connection, record, delta, timeout_seconds=timeout_seconds,
