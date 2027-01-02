@@ -133,6 +133,7 @@ class StrictACPClient:
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         unknown = {name for name in vars(cls) if not name.startswith("_")} - set(HERMES_ACP_CLIENT_ATTRIBUTES)
+        unknown.discard("cancel")  # Optional hook: Hermes looks it up on the subclass.
         if unknown:
             raise TypeError(f"ACPClient has no class attribute {min(unknown)!r}")
 
@@ -182,6 +183,8 @@ def plugin_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "providers.base", providers_base)
     monkeypatch.setitem(sys.modules, "agent", agent)
     monkeypatch.setitem(sys.modules, "agent.acp_client", acp_client)
+    # A real checkout may be importable: keep it from finding the developer's own CLI.
+    monkeypatch.setitem(sys.modules, "hermes_cli.auth_external_process", None)
     for var in ("HERMES_DEVIN_ACP_COMMAND", "DEVIN_CLI_PATH", "HERMES_DEVIN_ACP_ARGS"):
         monkeypatch.delenv(var, raising=False)
     module = load_plugin()
